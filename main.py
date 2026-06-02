@@ -1,5 +1,5 @@
 import pandas as pd
-from matplotlib.patches import Polygon, Circle
+from matplotlib.patches import Polygon
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.stats.qmc import PoissonDisk
@@ -7,16 +7,11 @@ from scipy.spatial.distance import cdist
 from scipy.spatial import cKDTree
 import networkx as nx
 from scipy.spatial.distance import euclidean
-from scipy.linalg import eigh
 
-# -----------------------------------
-# INTERACTIVE MODE
-# -----------------------------------
+# enable interactive plotting
 plt.ion()
 
-# -----------------------------------
-# READ CSV
-# -----------------------------------
+# load track data
 df = pd.read_csv("C:/SGMH-SLAM/track.csv", header=None)
 df.columns = ["label", "x", "y", "c1", "c2", "c3", "c4"]
 df = df[(df["x"] != 0) & (df["y"] != 0)]
@@ -54,20 +49,12 @@ else:
 trajectory_x = [car_x]
 trajectory_y = [car_y]
 
-# -----------------------------------
-# HYPOTHESIS STORAGE & RNG INITIALIZATION
-# -----------------------------------
-
-global_points = df[["x", "y"]].to_numpy()
-global_rng = None  # Will be computed from detected cones
-hypothesis_db = {}  # Store hypotheses: {cone_id: {"spectrum": [...], "neighbors": [...], "invariants": {...}}}
-matched_pairs = []  # Store matched cone pairs across observations
+# runtime state used by the planner and sampler
+used_sample_indices = set()
 
 
-# -----------------------------------
-# STATIC BLOCK GENERATION (Sample Once, Use Everywhere)
-# -----------------------------------
-sampler = PoissonDisk(d=2, radius=0.05, seed=42)  # Fixed seed for perfect consistency
+# build a reusable sample grid
+sampler = PoissonDisk(d=2, radius=0.03, seed=42)  # higher-density global sampling
 base_block = sampler.fill_space()
 base_block[:, 0] *= box_length
 base_block[:, 1] *= box_width
@@ -76,21 +63,82 @@ base_block[:, 1] *= box_width
 base_block[:, 0] -= box_length / 2
 base_block[:, 1] -= box_width / 2
 
-# -----------------------------------
-# RUNNING GRID INDEXES
-# -----------------------------------
-# Track which block coordinates the car is currently floating over
-current_idx_x = 0
-current_idx_y = 0
+# Magnetic-field-style sampling parameters around cones
+cone_field_num_rays = 24
+cone_field_samples_per_ray = 14
+cone_field_inner_radius = 0.02
+cone_field_dense_radius = 0.18
+cone_field_outer_radius = 0.7
+cone_field_dense_exponent = 2.0
+cone_field_outer_exponent = 6.0
 
-# -----------------------------------
-# CREATE FIGURE
-# -----------------------------------
+
+def generate_magnetic_field_samples(centers,
+                                    dense_radius=cone_field_dense_radius,
+                                    num_rays=cone_field_num_rays,
+                                    samples_per_ray=cone_field_samples_per_ray,
+                                    inner_radius=cone_field_inner_radius,
+                                    outer_radius=cone_field_outer_radius,
+                                    dense_exponent=cone_field_dense_exponent,
+                                    outer_exponent=cone_field_outer_exponent,
+                                    jitter_angle=0.12,
+                                    jitter_radius=0.04):
+    """
+    Generate sample points around cones with a high-density core near each cone,
+    and much lower density farther away.
+    """
+    centers = np.asarray(centers, dtype=float)
+    if centers.size == 0:
+        return np.empty((0, 2))
+
+    if centers.ndim == 1:
+        centers = centers.reshape(1, 2)
+
+    dists = cdist(centers, centers)
+    np.fill_diagonal(dists, np.inf)
+    nearest_dist = np.min(dists, axis=1)
+
+    samples = []
+    dense_angles = np.linspace(0, 2 * np.pi, num_rays, endpoint=False)
+    outer_angles = np.linspace(0, 2 * np.pi, max(6, num_rays // 3), endpoint=False)
+
+    for idx, center in enumerate(centers):
+        max_radius = outer_radius
+        if np.isfinite(nearest_dist[idx]):
+            max_radius = min(outer_radius, nearest_dist[idx] * 0.65)
+
+        max_dense = min(dense_radius, max_radius)
+
+        # dense core around the cone
+        for angle in dense_angles:
+            for step in range(samples_per_ray):
+                t = step / max(1, samples_per_ray - 1)
+                radius = inner_radius + (max_dense - inner_radius) * (t ** dense_exponent)
+                radius += np.random.normal(scale=jitter_radius * (1.0 - t))
+                radius = np.clip(radius, inner_radius, max_dense)
+                theta = angle + np.random.uniform(-jitter_angle, jitter_angle)
+                samples.append(center + np.array([radius * np.cos(theta),
+                                                 radius * np.sin(theta)]))
+
+        # sparse outer band beyond the dense core
+        if max_radius > max_dense + 1e-6:
+            for angle in outer_angles:
+                for step in range(samples_per_ray // 3):
+                    t = step / max(1, max(1, samples_per_ray // 3) - 1)
+                    radius = max_dense + (max_radius - max_dense) * (t ** outer_exponent)
+                    radius += np.random.normal(scale=jitter_radius * 0.5 * (1.0 - t))
+                    radius = np.clip(radius, max_dense, max_radius)
+                    theta = angle + np.random.uniform(-jitter_angle, jitter_angle)
+                    samples.append(center + np.array([radius * np.cos(theta),
+                                                     radius * np.sin(theta)]))
+
+    return np.vstack(samples)
+
+
+# create figure layout
 fig, (global_ax, local_ax) = plt.subplots(1, 2, figsize=(14, 7), dpi=100)
 
-# -----------------------------------
-# DETECT CONES FUNCTION
-# -----------------------------------
+# local cone detection helper
 def detect_cones(local_df):
     cones_in_box = local_df[
         (local_df["x"] >= car_length/2) &
@@ -113,9 +161,7 @@ def detect_cones(local_df):
     return steering_error
 
 
-# -----------------------------------
-# BUILD RNG FUNCTION
-# -----------------------------------
+# build a relative neighborhood graph from visible cone points
 def build_rng(points):
     n = len(points)
     D = cdist(points, points)
@@ -141,131 +187,66 @@ def build_rng(points):
 
     return G
 
-# -----------------------------------
-# COMPUTE GRAPH SPECTRUM FUNCTION
-# -----------------------------------
-def compute_graph_spectrum(graph, num_eigenvalues=5):
-    """
-    Compute the spectral signature of a graph using Laplacian eigenvalues.
-    Returns sorted eigenvalues (graph spectrum) and eigenvectors.
-    """
-    if len(graph.nodes()) == 0:
-        return np.array([]), None
-    
-    L = nx.laplacian_matrix(graph, nodelist=sorted(graph.nodes())).toarray()
-    eigenvalues, eigenvectors = eigh(L)
-    
-    # Sort by eigenvalues (ascending)
-    idx = np.argsort(eigenvalues)
-    eigenvalues = eigenvalues[idx]
-    eigenvectors = eigenvectors[:, idx]
-    
-    # Return top eigenvalues (skip first trivial zero eigenvalue)
-    n_eig = min(num_eigenvalues + 1, len(eigenvalues))
-    return eigenvalues[1:n_eig], eigenvectors[:, 1:n_eig]
 
-# -----------------------------------
-# COMPUTE LOCAL INVARIANT CONSTELLATION
-# -----------------------------------
-def compute_local_constellation(graph, cone_id, neighbor_order=2):
+# RRT for high-density regions around cones
+def rrt_path_planning(start, goal, samples, max_iterations=150, step_size=0.15, goal_threshold=0.15):
     """
-    Extract local invariant features around a cone.
-    Returns neighborhood cone ids, distances, and local graph spectrum.
+    Rapidly-exploring Random Tree for local path planning within dense radius regions.
+    Returns path as list of points, or None if planning fails.
     """
-    if cone_id not in graph.nodes():
-        return [], [], np.array([])
-    
-    # Get k-hop neighborhood
-    neighbors = {cone_id}
-    current_layer = {cone_id}
-    
-    for _ in range(neighbor_order):
-        next_layer = set()
-        for node in current_layer:
-            next_layer.update(graph.neighbors(node))
-        neighbors.update(next_layer)
-        current_layer = next_layer
-    
-    neighbor_list = sorted(list(neighbors))
-    subgraph = graph.subgraph(neighbor_list).copy()
-    
-    # Compute spectrum of local subgraph
-    spectrum, _ = compute_graph_spectrum(subgraph, num_eigenvalues=5)
-    
-    return neighbor_list, subgraph, spectrum
+    if len(samples) == 0:
+        return None
 
-# -----------------------------------
-# STORE HYPOTHESIS
-# -----------------------------------
-def store_hypothesis(cone_id, rng_graph, global_df):
-    """
-    Store constellation hypothesis for a cone.
-    """
-    if cone_id not in rng_graph.nodes():
-        return
+    tree = cKDTree(samples)
+    nodes = [start.copy()]
+    parent = {0: None}
     
-    neighbor_list, subgraph, spectrum = compute_local_constellation(rng_graph, cone_id)
-    
-    # Compute relative positions and distances
-    cone_pos = global_df.loc[cone_id, ["x", "y"]].values
-    relative_positions = {}
-    distances = {}
-    
-    for neighbor_id in neighbor_list:
-        if neighbor_id != cone_id:
-            neighbor_pos = global_df.loc[neighbor_id, ["x", "y"]].values
-            rel_pos = neighbor_pos - cone_pos
-            dist = euclidean(cone_pos, neighbor_pos)
-            relative_positions[neighbor_id] = rel_pos
-            distances[neighbor_id] = dist
-    
-    hypothesis_db[cone_id] = {
-        "spectrum": spectrum,
-        "neighbors": neighbor_list,
-        "relative_positions": relative_positions,
-        "distances": distances,
-        "subgraph": subgraph
-    }
-
-# -----------------------------------
-# MATCH CONSTELLATION WITH HYPOTHESIS
-# -----------------------------------
-def match_constellation(cone_id, rng_graph, global_df, spectrum_tolerance=0.1, distance_tolerance=0.2):
-    """
-    Try to match a detected cone's constellation with stored hypotheses.
-    Returns list of (hypothesis_id, confidence) tuples.
-    """
-    if cone_id not in rng_graph.nodes():
-        return []
-    
-    neighbor_list, subgraph, current_spectrum = compute_local_constellation(rng_graph, cone_id)
-    
-    matches = []
-    
-    for hypothesis_id, hyp_data in hypothesis_db.items():
-        hyp_spectrum = hyp_data["spectrum"]
+    for iteration in range(max_iterations):
+        # goal-biased sampling
+        if np.random.random() < 0.2:
+            rand_pt = goal.copy()
+        else:
+            rand_pt = samples[np.random.randint(len(samples))].copy()
         
-        # Compare spectrum signatures
-        if len(current_spectrum) == 0 or len(hyp_spectrum) == 0:
+        # find nearest node in tree
+        dist, nearest_idx = tree.query(rand_pt)
+        nearest_node = nodes[nearest_idx]
+        
+        # extend toward random point
+        direction = rand_pt - nearest_node
+        dist_to_rand = np.linalg.norm(direction)
+        if dist_to_rand > 1e-6:
+            new_node = nearest_node + (direction / dist_to_rand) * min(step_size, dist_to_rand)
+        else:
             continue
         
-        if len(current_spectrum) != len(hyp_spectrum):
+        # check if new node is in sample set (validity)
+        neighbor_idx = tree.query_ball_point(new_node, r=0.08)
+        if len(neighbor_idx) == 0:
             continue
         
-        spectrum_diff = np.mean(np.abs(current_spectrum - hyp_spectrum))
-        spectrum_match = spectrum_diff < spectrum_tolerance
+        # add to tree
+        nodes.append(new_node)
+        parent[len(nodes) - 1] = nearest_idx
         
-        if spectrum_match:
-            # Validate with distance consistency
-            confidence = 1.0 - min(spectrum_diff, 1.0)
-            matches.append((hypothesis_id, confidence))
+        # check if goal is reachable
+        if np.linalg.norm(new_node - goal) <= goal_threshold:
+            nodes.append(goal)
+            parent[len(nodes) - 1] = len(nodes) - 2
+            
+            # backtrack to build path
+            path = []
+            node_idx = len(nodes) - 1
+            while node_idx is not None:
+                path.append(nodes[node_idx])
+                node_idx = parent.get(node_idx)
+            path.reverse()
+            return path
     
-    return sorted(matches, key=lambda x: x[1], reverse=True)
+    return None
 
 
-# -----------------------------------
-# MAIN LOOP
-# -----------------------------------
+# main planner loop
 while True:
     if not plt.fignum_exists(fig.number):
         break
@@ -279,8 +260,8 @@ while True:
     trajectory_x.append(car_x)
     trajectory_y.append(car_y)
 
-    # 2. SEAMLESS COUPLING LOGIC (Expanded to 5x5 Grid for Full Rotational Coverage)
-    # Determine which grid cell the center of the car is floating over
+    # build a seamless 5x5 sample patch around the car
+    # determine which grid cell the car center occupies
     grid_idx_x = int(np.floor(car_x / box_length))
     grid_idx_y = int(np.floor(car_y / box_width))
 
@@ -320,9 +301,7 @@ while True:
 
     local_df = pd.concat(local_cones, ignore_index=True)
 
-    # -----------------------------------
-    # CONES INSIDE BOUNDING BOX
-    # -----------------------------------
+    # find cones inside the local view
 
     cones_in_box = local_df[
         (local_df["x"] >= car_length/2) &
@@ -340,9 +319,7 @@ while True:
         .to_dict("index")
     )
 
-    # -----------------------------------
-    # RNG-BASED CONSTELLATION PIPELINE
-    # -----------------------------------
+    # route RNG edges through sampled points
 
     # 1. BUILD RNG FROM DETECTED CONES
     if len(visible_ids) > 1:
@@ -365,8 +342,18 @@ while True:
         local_grid_y = g_dx * np.sin(theta_rot) + g_dy * np.cos(theta_rot)
         local_grid_pts = np.vstack([local_grid_x, local_grid_y]).T
 
+        cone_field_points = np.empty((0, 2))
+        if not cones_in_box.empty:
+            cone_centers = cones_in_box[['x', 'y']].to_numpy()
+            cone_field_points = generate_magnetic_field_samples(cone_centers)
+            if cone_field_points.size > 0:
+                local_grid_pts = np.vstack([local_grid_pts, cone_field_points])
+
         if len(local_grid_pts) > 0:
             tree = cKDTree(local_grid_pts)
+
+        # Reset used sample indices each frame, but keep it global across edges in the same frame
+        used_sample_indices.clear()
 
         for edge in local_rng.edges():
             idx_a, idx_b = edge
@@ -384,68 +371,127 @@ while True:
             if seg_len2 == 0:
                 continue
 
-            # Query candidate samples near the segment midpoint as a quick filter
-            mid = (p1_loc + p2_loc) * 0.5
-            radius = max(1.0, np.sqrt(seg_len2))  # adaptive radius
-            candidate_idx = tree.query_ball_point(mid, r=radius) if len(local_grid_pts) > 0 else []
-
-            samples_on_seg = []
-            for ci in candidate_idx:
-                s = local_grid_pts[ci]
-                # projection parameter t along segment
-                t = np.dot(s - p1_loc, seg_vec) / seg_len2
-                if t < 0 or t > 1:
-                    continue
-                # perpendicular distance to segment
-                proj = p1_loc + t * seg_vec
-                dist_to_line = np.linalg.norm(s - proj)
-                if dist_to_line <= 1.0:  # threshold in meters
-                    samples_on_seg.append((t, s))
-
-            # Sort by progress along the segment
-            samples_on_seg.sort(key=lambda x: x[0])
-
-            # Build polyline: cone -> sampled points -> cone
-            xs = [p1_loc[0]]
-            ys = [p1_loc[1]]
-            for _, s in samples_on_seg:
-                xs.append(s[0])
-                ys.append(s[1])
-            xs.append(p2_loc[0])
-            ys.append(p2_loc[1])
-
-            # If no sample points found, fall back to straight connection
-            if len(xs) < 2:
-                xs = [p1_loc[0], p2_loc[0]]
-                ys = [p1_loc[1], p2_loc[1]]
-
-            local_ax.plot(xs, ys, linewidth=1, alpha=0.8, color='cyan')
-
-            # draw small markers for sampled points used
-            for _, s in samples_on_seg:
-                local_ax.scatter(s[0], s[1], color='magenta', s=6)
-        
-        # 3. BUILD GLOBAL RNG AND STORE HYPOTHESES
-        global_cone_coords = df[["x", "y"]].to_numpy()
-        global_rng = build_rng(global_cone_coords)
-        
-        # Store hypotheses and attempt matching for each visible cone
-        for cone_id in visible_ids:
-            # Store/update hypothesis
-            store_hypothesis(cone_id, global_rng, df)
+            # Check if both endpoints are within dense radius of each other
+            dist_p1_p2 = np.sqrt(seg_len2)
+            both_in_dense = dist_p1_p2 <= (2 * cone_field_dense_radius)
             
-            # Attempt to match constellation
-            if len(hypothesis_db) > 1:  # Need at least 2 hypotheses to match
-                matches = match_constellation(cone_id, global_rng, df)
-                
-                # Visualize matches
-                if matches and matches[0][1] > 0.7:  # High confidence match
-                    matched_id = matches[0][0]
-                    if cone_id in visible_ids and matched_id in df["cone_id"].values:
-                        matched_pair = (min(cone_id, matched_id), max(cone_id, matched_id))
-                        if matched_pair not in matched_pairs:
-                            matched_pairs.append(matched_pair)
-                            print(f"Match found: Cone {cone_id} <-> Cone {matched_id} (confidence: {matches[0][1]:.3f})")
+            if both_in_dense and cone_field_points.size > 0:
+                # Use RRT for dense-radius path
+                rrt_result = rrt_path_planning(p1_loc, p2_loc, cone_field_points, 
+                                               max_iterations=150, step_size=0.12)
+                if rrt_result and len(rrt_result) > 1:
+                    xs = [pt[0] for pt in rrt_result]
+                    ys = [pt[1] for pt in rrt_result]
+                    local_ax.plot(xs, ys, linewidth=1.5, alpha=0.9, color='lime')
+                    for pt in rrt_result[1:-1]:
+                        local_ax.scatter(pt[0], pt[1], color='cyan', s=5)
+                    continue
+
+            # Greedy sampled-point routing from p1_loc -> p2_loc (for outer regions)
+            # Parameters
+            step_radius = 4.5  # Larger search radius to find nearby samples
+            corridor_radius = 3.5  # Wider corridor to accept more viable routing points
+            corridor_t_buffer = 0.1  # Allow points slightly beyond endpoints
+            goal_threshold = 0.3
+            max_backtrack = 1.0  # Allow some lateral/slight backward steps
+            max_iterations = 200
+
+            # Precompute for corridor checks (segment defined by p1_loc->p2_loc)
+            seg_len = np.sqrt(seg_len2)
+            if seg_len == 0:
+                continue
+            seg_dir = seg_vec / seg_len
+
+            path_pts = [p1_loc.copy()]
+            current_pt = p1_loc.copy()
+            current_dist_to_goal = np.linalg.norm(current_pt - p2_loc)
+
+            success = False
+            iterations = 0
+
+            while iterations < max_iterations:
+                iterations += 1
+
+                # If goal is within reach, finish
+                if np.linalg.norm(current_pt - p2_loc) <= goal_threshold:
+                    success = True
+                    break
+
+                # Query nearby sampled points (indices are into local_grid_pts / world_grid_points)
+                candidate_idxs = tree.query_ball_point(current_pt, r=step_radius) if len(local_grid_pts) > 0 else []
+
+                best_idx = None
+                best_pt = None
+                best_score = np.inf
+                best_actual_goal_dist = current_dist_to_goal
+
+                for ci in candidate_idxs:
+                    # Skip globally used samples
+                    if ci in used_sample_indices:
+                        continue
+
+                    s = local_grid_pts[ci]
+
+                    # Corridor check: project s onto original segment
+                    t = np.dot(s - p1_loc, seg_vec) / seg_len2
+                    if t < -corridor_t_buffer or t > 1.0 + corridor_t_buffer:
+                        continue
+                    proj = p1_loc + np.clip(t, 0.0, 1.0) * seg_vec
+                    perp_dist = np.linalg.norm(s - proj)
+                    if perp_dist > corridor_radius:
+                        continue
+
+                    # Reject if it doesn't move closer to the goal than the current point, allowing slight backtracking only
+                    s_goal_dist = np.linalg.norm(s - p2_loc)
+                    if s_goal_dist > current_dist_to_goal + max_backtrack:
+                        continue
+
+                    # Forward progress toward the goal direction
+                    goal_dir = p2_loc - current_pt
+                    goal_dir_norm = np.linalg.norm(goal_dir)
+                    if goal_dir_norm == 0:
+                        continue
+                    goal_unit = goal_dir / goal_dir_norm
+                    forward_progress = np.dot(s - current_pt, goal_unit)
+                    if forward_progress <= 1e-6:
+                        continue
+
+                    # Prefer the nearest forward sample that stays near the direct corridor
+                    dist_to_current = np.linalg.norm(s - current_pt)
+                    score = dist_to_current + 0.4 * perp_dist + 0.05 * s_goal_dist
+
+                    if score < best_score:
+                        best_score = score
+                        best_idx = ci
+                        best_pt = s
+                        best_actual_goal_dist = s_goal_dist
+
+                # If no valid candidate, abort the greedy search
+                if best_idx is None:
+                    break
+
+                # Accept best candidate
+                path_pts.append(best_pt.copy())
+                used_sample_indices.add(best_idx)
+                current_pt = best_pt.copy()
+                current_dist_to_goal = best_actual_goal_dist
+
+            # After loop, check if goal reached; append goal if success
+            if success:
+                path_pts.append(p2_loc.copy())
+                xs = [pt[0] for pt in path_pts]
+                ys = [pt[1] for pt in path_pts]
+                local_ax.plot(xs, ys, linewidth=1, alpha=0.8, color='cyan')
+                for pt in path_pts[1:-1]:
+                    local_ax.scatter(pt[0], pt[1], color='magenta', s=6)
+            elif len(path_pts) > 1:
+                # Plot the partial greedy sampled-point route instead of a straight line
+                xs = [pt[0] for pt in path_pts]
+                ys = [pt[1] for pt in path_pts]
+                local_ax.plot(xs, ys, linewidth=1, alpha=0.6, color='orange', linestyle='--')
+                for pt in path_pts[1:]:
+                    local_ax.scatter(pt[0], pt[1], color='magenta', s=6)
+        
 
     # 4. Dynamic Steering Update
     steering_adjustment = detect_cones(local_df)
@@ -459,8 +505,22 @@ while True:
     local_grid_x = g_dx * np.cos(theta_rot) - g_dy * np.sin(theta_rot)
     local_grid_y = g_dx * np.sin(theta_rot) + g_dy * np.cos(theta_rot)
 
-    # Plot the perfectly smooth tracking grid
+    # Create a list of the columns you actually need to do math on
+    numeric_cols = ['cone_id' ,'x', 'y']
+
+    # Convert ONLY those columns, while keeping the rest of the DataFrame as-is
+    cones_in_box[numeric_cols] = cones_in_box[numeric_cols].astype(float)
+
+    if not cones_in_box.empty:
+        cone_centers = cones_in_box[['x', 'y']].to_numpy()
+        cone_field_points = generate_magnetic_field_samples(cone_centers)
+        if cone_field_points.size > 0:
+            local_grid_x = np.concatenate([local_grid_x, cone_field_points[:, 0]])
+            local_grid_y = np.concatenate([local_grid_y, cone_field_points[:, 1]])
+
+    # Plot the cone-centered sample field
     local_ax.scatter(local_grid_x, local_grid_y, color='magenta', s=3, alpha=0.5)
+    print("Visible cones:", len(cones_in_box))
 
     # 6. Global Geometry Calculations (Vehicle & Bounding Box)
     R = np.array([[np.cos(car_heading), -np.sin(car_heading)], [np.sin(car_heading), np.cos(car_heading)]])
@@ -485,7 +545,7 @@ while True:
     # Keep viewport tightly locked right in front of the car frame
     local_ax.set_xlim(car_length, box_length + car_length)
     local_ax.set_ylim(-box_width/2, box_width/2)
-    local_ax.set_title("Local Planner View (Seamless Tracking)")
+    local_ax.set_title("Local View")
     local_ax.set_aspect('equal')
 
     plt.tight_layout()
