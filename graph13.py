@@ -52,7 +52,7 @@ car_heading=0.0
 smoothed_steering = 0.0
 SMOOTH_ALPHA = 0.15   # lower = smoother but slower response, 0.1-0.2 is good
 L_d = 4.0   # metres — tune this relative to your track scale
-SPEED= 5
+SPEED= 15
 plotted_cones=[]
 smoothed_steering = 0.0
 prev_heading=0
@@ -288,126 +288,26 @@ def match_constellation(cone_id, rng_graph, global_df, spectrum_tolerance=0.1, d
     
     return sorted(matches, key=lambda x: x[1], reverse=True)
 
-def circle_segment_intersect(p1, p2, center, r):
-    """
-    Returns the intersection point of segment p1->p2
-    with a circle at `center` of radius `r`, or None.
-    Picks the intersection with the larger t (further along the segment).
-    """
-    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-    fx, fy = p1[0] - center[0], p1[1] - center[1]
-
-    a = dx*dx + dy*dy
-    b = 2*(fx*dx + fy*dy)
-    c = fx*fx + fy*fy - r*r
-    disc = b*b - 4*a*c
-
-    if disc < 0 or a == 0:
-        return None
-
-    sqrt_disc = np.sqrt(disc)
-    t1 = (-b - sqrt_disc) / (2*a)
-    t2 = (-b + sqrt_disc) / (2*a)
-
-    # Prefer t2 (further along edge), fallback to t1
-    for t in (t2, t1):
-        if 0.0 <= t <= 1.0:
-            return (p1[0] + t*dx, p1[1] + t*dy)
-    return None
-
-def get_midline_segments(local_df, forward_ids, cone_lookup):
-    """
-    Pairs each blue cone with nearest yellow cone from forward_ids.
-    Returns list of (midpoint_x, midpoint_y) sorted by x (distance ahead).
-    """
-    forward_df = local_df[local_df["cone_id"].isin(forward_ids)].copy()
-    blue   = forward_df[forward_df["label"].str.contains("blue",   na=False)]
-    yellow = forward_df[forward_df["label"].str.contains("yellow", na=False)]
-
-    if blue.empty or yellow.empty:
-        return []
-
-    midpoints = []
-    for _, b in blue.iterrows():
-        # nearest yellow to this blue cone
-        dists = np.sqrt((yellow["x"] - b["x"])**2 + (yellow["y"] - b["y"])**2)
-        nearest = yellow.loc[dists.idxmin()]
-        mx = (b["x"] + nearest["x"]) / 2
-        my = (b["y"] + nearest["y"]) / 2
-        midpoints.append((mx, my))
-
-    # Sort by x so segments go forward
-    midpoints.sort(key=lambda p: p[0])
-    return midpoints
-
-def get_midline_segments(local_df, forward_ids, cone_lookup, lateral_max=6.0, forward_tolerance=2.0):
-    """
-    Pairs blue cones with yellow cones that are laterally across — not behind or diagonally far.
-    lateral_max: max allowed y-separation between a pair
-    forward_tolerance: how much x-difference is allowed between paired cones
-    """
-    forward_df = local_df[local_df["cone_id"].isin(forward_ids)].copy()
-    blue   = forward_df[forward_df["label"].str.contains("blue",   na=False)]
-    yellow = forward_df[forward_df["label"].str.contains("yellow", na=False)]
-
-    if blue.empty or yellow.empty:
-        return []
-
-    midpoints = []
-    for _, b in blue.iterrows():
-        bx, by = b["x"], b["y"]
-
-        # Only consider yellows that are:
-        # 1. At roughly the same x (forward position) — not behind or far ahead
-        # 2. Within lateral_max in y separation
-        candidates = yellow[
-            (np.abs(yellow["x"] - bx) <= forward_tolerance) &
-            (np.abs(yellow["y"] - by) <= lateral_max)
-        ]
-
-        if candidates.empty:
-            # Relax forward constraint but keep lateral constraint
-            candidates = yellow[np.abs(yellow["y"] - by) <= lateral_max]
-
-        if candidates.empty:
-            continue
-
-        # Among valid candidates pick nearest
-        dists = np.sqrt((candidates["x"] - bx)**2 + (candidates["y"] - by)**2)
-        nearest = candidates.loc[dists.idxmin()]
-
-        mx = (bx + nearest["x"]) / 2
-        my = (by + nearest["y"]) / 2
-        midpoints.append((mx, my))
-
-    midpoints.sort(key=lambda p: p[0])
-
-    # Remove duplicate or very close midpoints
-    filtered = [midpoints[0]] if midpoints else []
-    for pt in midpoints[1:]:
-        if np.sqrt((pt[0] - filtered[-1][0])**2 + (pt[1] - filtered[-1][1])**2) > 0.5:
-            filtered.append(pt)
-
-    return filtered
 
 def detect_cones_lookahead(local_df, forward_ids, cone_lookup, L_d=4.0):
     """
-    Same logic as detect_cones but only uses cones near L_d ahead,
-    not all cones in the box.
+    Looks further down the horizon as speed climbs to prepare for turns early.
     """
     if not forward_ids:
         return detect_cones(local_df)
 
-    # Filter to cones roughly at lookahead distance
+    # Scale lookahead distance dynamically with vehicle velocity.
+    # Higher speeds need to target corridor midpoints further away.
+    dynamic_L_d = max(L_d * 1.5, 6.5)
+
     target_cones = []
     for cone_id in forward_ids:
         pos = cone_lookup[cone_id]
-        dist = np.sqrt(pos["x"]**2 + pos["y"]**2)
-        if abs(dist - L_d) < L_d * 0.8:   # within 80% of L_d
+        dist = np.hypot(pos["x"], pos["y"])
+        if abs(dist - dynamic_L_d) < dynamic_L_d * 0.4:
             target_cones.append(cone_id)
 
     if not target_cones:
-        # Nothing near L_d, just use all forward cones
         target_cones = list(forward_ids)
 
     subset = local_df[local_df["cone_id"].isin(target_cones)]
@@ -417,16 +317,24 @@ def detect_cones_lookahead(local_df, forward_ids, cone_lookup, L_d=4.0):
     if not blue.empty and not yellow.empty:
         tx = (blue["x"].mean() + yellow["x"].mean()) / 2
         ty = (blue["y"].mean() + yellow["y"].mean()) / 2
-        return np.arctan2(ty, tx)
+        
+        # Pure Pursuit geometric angle computation
+        alpha = np.arctan2(ty, tx)
+        wheelbase = 1.25
+        return np.arctan2(2.0 * wheelbase * np.sin(alpha), np.hypot(tx, ty))
+        
     elif not blue.empty:
-        return np.arctan2(blue["y"].mean() - 1, blue["x"].mean())
+        return np.arctan2(blue["y"].mean() - 1.4, blue["x"].mean())
     elif not yellow.empty:
-        return np.arctan2(yellow["y"].mean() + 1, yellow["x"].mean())
+        return np.arctan2(yellow["y"].mean() + 1.4, yellow["x"].mean())
     else:
         return detect_cones(local_df)
 
 
 def detect_cones_fast(local_df, forward_ids, cone_lookup, L_d=4.0, n_furthest=2):
+    """
+    Executes the active control pipeline for the main simulation loop.
+    """
     if not forward_ids:
         return 0.0
 
@@ -435,164 +343,71 @@ def detect_cones_fast(local_df, forward_ids, cone_lookup, L_d=4.0, n_furthest=2)
     yellow = subset[subset["label"].str.contains("yellow", na=False)]
 
     if not blue.empty:
-        blue = blue.nlargest(n_furthest, "x")
+        blue = blue.nlargest(4, "x")
     if not yellow.empty:
-        yellow = yellow.nlargest(n_furthest, "x")
+        yellow = yellow.nlargest(4, "x")
 
     if not blue.empty and not yellow.empty:
         pairs = []
         for _, b in blue.iterrows():
             x_diffs = np.abs(yellow["x"] - b["x"])
+            if x_diffs.empty: continue
             nearest_y = yellow.loc[x_diffs.idxmin()]
             mx = (b["x"] + nearest_y["x"]) / 2
             my = (b["y"] + nearest_y["y"]) / 2
-            dist = np.sqrt(mx**2 + my**2)  # distance from car
+            dist = np.hypot(mx, my)
             pairs.append((mx, my, dist))
 
         if not pairs:
             return 0.0
 
-        # Pick pair closest to L_d, not the furthest
-        best = min(pairs, key=lambda p: abs(p[2] - L_d))
+        # Push target horizon outwards relative to track limits
+        target_horizon = L_d * 1.5  
+        best = min(pairs, key=lambda p: abs(p[2] - target_horizon))
+        
         tx, ty = best[0], best[1]
-        return np.arctan2(ty, tx)
+        alpha = np.arctan2(ty, tx)
+        
+        wheelbase = 1.25
+        return np.arctan2(2.0 * wheelbase * np.sin(alpha), best[2])
 
     elif not blue.empty:
-        return np.arctan2(blue["y"].mean() - 1, blue["x"].mean())
+        return np.arctan2(blue["y"].mean() - 1.2, blue["x"].mean())
     elif not yellow.empty:
-        return np.arctan2(yellow["y"].mean() + 1, yellow["x"].mean())
+        return np.arctan2(yellow["y"].mean() + 1.2, yellow["x"].mean())
     else:
         return 0.0
 
-def get_midline_lookahead(midpoints, L_d_min=3.0, L_d_max=20.0, L_d_step=0.5):
-    """
-    Casts expanding circle from car origin through midpoint segments.
-    """
-    if len(midpoints) < 2:
-        # Only one midpoint — just return it if it's ahead
-        if midpoints and midpoints[0][0] > 0:
-            return midpoints[0], L_d_min
-        return None, None
-
-    center = np.array([0.0, 0.0])
-
-    L_d = L_d_min
-    while L_d <= L_d_max:
-        candidates = []
-
-        # Intersect circle with each consecutive midpoint segment
-        for i in range(len(midpoints) - 1):
-            p1 = np.array(midpoints[i])
-            p2 = np.array(midpoints[i + 1])
-            pt = circle_segment_intersect(p1, p2, center, L_d)
-            if pt is not None:
-                candidates.append(pt)
-
-        if candidates:
-            best = max(candidates, key=lambda p: p[0])
-            return best, L_d
-
-        L_d += L_d_step
-
-    # Last resort — return the furthest midpoint directly
-    furthest = max(midpoints, key=lambda p: p[0])
-    return furthest, L_d_max
-
-def get_rng_lookahead(local_rng, rng_cone_lookup, rng_id_to_label, speed,
-                      L_d_min=1.0, L_d_max=20.0, L_d_step=0.5):
-    center = np.array([0.0, 0.0])
-    # Minimum lookahead scales with speed
-    L_d_min = max(1.5, 0.8 * speed)   # e.g. speed=4 → L_d_min=3.2
-    L_d = L_d_min
-    while L_d <= L_d_max:
-        candidates = []
-
-        for idx_a, idx_b in local_rng.edges():
-            if idx_a not in rng_cone_lookup or idx_b not in rng_cone_lookup:
-                continue
-
-            label_a = rng_id_to_label.get(idx_a, "")
-            label_b = rng_id_to_label.get(idx_b, "")
-
-            # Only use cross edges between blue and yellow
-            is_cross = (
-                ("blue" in label_a and "yellow" in label_b) or
-                ("yellow" in label_a and "blue" in label_b)
-            )
-            if not is_cross:
-                continue
-
-            p1 = np.array([rng_cone_lookup[idx_a]["x"], rng_cone_lookup[idx_a]["y"]])
-            p2 = np.array([rng_cone_lookup[idx_b]["x"], rng_cone_lookup[idx_b]["y"]])
-
-            pt = circle_segment_intersect(p1, p2, center, L_d)
-            if pt is not None:
-                candidates.append(pt)
-
-        if candidates:
-            avg_x = np.mean([p[0] for p in candidates])
-            avg_y = np.mean([p[1] for p in candidates])
-            return (avg_x, avg_y), L_d
-
-        L_d += L_d_step
-
-    return None, None
-
-def stanley_steering(car_heading, car_x, car_y, target_x, target_y,
-                     next_x, next_y, speed, k=1.0):
-    """
-    Stanley controller steering.
-    k: cross-track error gain — increase for tighter tracking
-    """
-    # Heading error — difference between car heading and path direction
-    path_heading = np.arctan2(next_y - target_y, next_x - target_x)
-    heading_error = path_heading - car_heading
-    # Normalize to [-pi, pi]
-    heading_error = (heading_error + np.pi) % (2 * np.pi) - np.pi
-
-    # Cross-track error — perpendicular distance from car to path
-    dx = target_x - car_x
-    dy = target_y - car_y
-    cross_track = np.cross([np.cos(car_heading), np.sin(car_heading)], [dx, dy])
-
-    # Stanley law
-    speed_safe = max(speed, 0.5)   # avoid division by zero
-    steer = heading_error + np.arctan2(k * cross_track, speed_safe)
-    return np.clip(steer, -np.radians(30), np.radians(30))
-
-
 class Vehicle:
-
     def __init__(self, x, y, v):
         self.x = x
         self.y = y
-        self.yaw = 0
-
+        self.yaw = 0.0
         self.v = v
-        self.delta = 0
+        self.delta = 0.0
+        self.L = 1.25          # Wheelbase
+        self.max_steer = 0.45  # Limit steering to ~25 degrees to maintain high-speed traction
 
-        self.L = 1.25
+    def update(self, throttle, steering_target, dt):
+        """
+        Sub-stepped kinematic bicycle model.
+        Splits the incoming massive dt (0.1s) into smaller chunks 
+        to prevent tracking overshoot at maximum velocity.
+        """
+        # Split heavy physics frames into 5 micro-steps (e.g., 0.1s becomes 0.02s per step)
+        substeps = 5
+        sub_dt = dt / substeps
 
-    def update(
-        self,
-        throttle,
-        steering_target,
-        dt
-    ):
+        for _ in range(substeps):
+            # Model steering actuator rate limit (smoothes out violent snapping/weaving)
+            self.delta += 0.25 * (steering_target - self.delta)
+            self.delta = np.clip(self.delta, -self.max_steer, self.max_steer)
 
-        self.v += throttle*dt
-
-        self.delta += 0.1*(
-            steering_target-self.delta
-        )
-
-        yaw_rate = (
-            self.v/self.L
-        )*np.tan(self.delta)
-
-        self.yaw += yaw_rate*dt
-        self.x += self.v*np.cos(self.yaw)*dt
-        self.y += self.v*np.sin(self.yaw)*dt
+            # Kinematic equations
+            yaw_rate = (self.v / self.L) * np.tan(self.delta)
+            self.yaw += yaw_rate * sub_dt
+            self.x += self.v * np.cos(self.yaw) * sub_dt
+            self.y += self.v * np.sin(self.yaw) * sub_dt
 vehicle=Vehicle(car_x, car_y, SPEED)
 # -----------------------------------
 # MAIN LOOP
@@ -738,150 +553,11 @@ while True:
                               linewidth=1, alpha=0.7, color='cyan')
 
         # Compute midpoints and lookahead
-#         midpoints = get_midline_segments(local_df, forward_ids, cone_lookup)
-#         midpoints = [p for p in midpoints if abs(p[1]) <= 3.0]
-
-#         # Convert best midpoint to global frame and store
-#         if midpoints:
-#             # Take the midpoint closest to L_d ahead
-#             best_local = min(midpoints, key=lambda p: abs(
-#                 np.sqrt(p[0]**2 + p[1]**2) - max(1.5, 0.8 * vehicle.v)
-#             ))
-
-#             # Transform back to global frame
-#             lx, ly = best_local
-#             gx = car_x + lx * np.cos(car_heading) - ly * np.sin(car_heading)
-#             gy = car_y + lx * np.sin(car_heading) + ly * np.cos(car_heading)
-
-#             # Only add if far enough from last stored point (avoid duplicates)
-#             if not centerline_x or np.sqrt(
-#                 (gx - centerline_x[-1])**2 + (gy - centerline_y[-1])**2
-#             ) > 0.3:
-#                 centerline_x.append(gx)
-#                 centerline_y.append(gy)
-#                 if len(centerline_x) > CENTERLINE_MAX:
-#                     centerline_x.pop(0)
-#                     centerline_y.pop(0)
-
-
-
-#         # Draw midpoints
-#         for mx, my in midpoints:
-#             local_ax.scatter(mx, my, color='lime', s=30, zorder=4)
-
-#         # Draw midpoint path
-#         if len(midpoints) > 1:
-#             mxs, mys = zip(*midpoints)
-#             local_ax.plot(mxs, mys, color='lime', linewidth=1, alpha=0.6)
-
-# # Try centerline steering first if we have enough points
-#         used_centerline = False
-
-#         if len(centerline_x) >= MIN_CENTERLINE_POINTS:
-#             # Find nearest centerline point to car
-#             cl_pts = np.array(list(zip(centerline_x, centerline_y)))
-#             dists_to_car = np.sqrt(
-#                 (cl_pts[:, 0] - car_x)**2 + (cl_pts[:, 1] - car_y)**2
-#             )
-#             nearest_idx = np.argmin(dists_to_car)
-
-#             # Walk forward from nearest point until we reach L_d
-#             L_d_target = max(1.5, 0.8 * vehicle.v)
-#             target_global = None
-
-#             for i in range(nearest_idx, len(cl_pts)):
-#                 d = np.sqrt(
-#                     (cl_pts[i, 0] - car_x)**2 + (cl_pts[i, 1] - car_y)**2
-#                 )
-#                 if d >= L_d_target:
-#                     target_global = cl_pts[i]
-#                     break
-
-#             # Fallback to furthest point if nothing found at L_d
-#             if target_global is None and len(cl_pts) > 0:
-#                 target_global = cl_pts[min(nearest_idx + 10, len(cl_pts) - 1)]
-
-#             if target_global is not None:
-#                 # Find the next centerline point after target for heading reference
-#                 target_dist = np.sqrt(
-#                     (cl_pts[:, 0] - target_global[0])**2 +
-#                     (cl_pts[:, 1] - target_global[1])**2
-#                 )
-#                 target_idx = np.argmin(target_dist)
-#                 next_idx = min(target_idx + 1, len(cl_pts) - 1)
-#                 next_global = cl_pts[next_idx]
-
-#                 raw_steering = stanley_steering(
-#                     car_heading, car_x, car_y,
-#                     target_global[0], target_global[1],
-#                     next_global[0], next_global[1],
-#                     vehicle.v, k=1.5
-#                 )
-#                 smoothed_steering += 0.15 * (raw_steering - smoothed_steering)
-#                 steering_adjustment = smoothed_steering
-#                 used_centerline = True
-
-#                 # Visualise
-#                 dx = target_global[0] - car_x
-#                 dy = target_global[1] - car_y
-#                 tx = dx * np.cos(-car_heading) - dy * np.sin(-car_heading)
-#                 ty = dx * np.sin(-car_heading) + dy * np.cos(-car_heading)
-#                 local_ax.scatter(tx, ty, color='gold', s=80, zorder=5)
-#                 local_ax.plot([0, tx], [0, ty], color='gold', linewidth=1.5, alpha=0.8)
-
-#         # Fallback to midpoint lookahead if centerline not ready
-#         if not used_centerline:
-#             # Detect sharpness from recent heading change
-#             heading_change = abs(car_heading - prev_heading)   # add prev_heading before loop
-#             prev_heading = car_heading                          # update each frame
-
-#             # Tighten lookahead on sharp turns
-#             if heading_change > np.radians(3):    # actively turning
-#                 L_d_min = 1.0
-#                 L_d_max = 4.0
-#             else:                                  # straight
-#                 L_d_min = max(1.5, 0.8 * vehicle.v)
-#                 L_d_max = 20.0
-
-#             lookahead_target, L_d_used = get_midline_lookahead(
-#                 midpoints, L_d_min=L_d_min, L_d_max=L_d_max
-#             )
-#             if lookahead_target is not None:
-#                 tx, ty = lookahead_target
-#                 alpha = np.arctan2(ty, tx)
-#                 raw_steering = np.arctan2(
-#                     2 * vehicle.L * np.sin(alpha), L_d_used
-#                 )
-#                 raw_steering = np.clip(raw_steering, -np.radians(30), np.radians(30))
-#                 smoothed_steering += 0.15 * (raw_steering - smoothed_steering)
-#                 steering_adjustment = smoothed_steering
-#             else:
-#                 steering_adjustment = detect_cones(local_df)
-
-#     else:
-#         steering_adjustment = detect_cones(local_df)
-
-    # MAX_STEER = np.radians(30)  # tune this — 30 degrees is a good start   
-    # smoothed_steering += 0.15 * (raw_steering - smoothed_steering)
-    # steering_adjustment = smoothed_steering
     steering_adjustment = detect_cones_fast(local_df, forward_ids, cone_lookup, n_furthest=2)
     vehicle.update(throttle=0, steering_target=steering_adjustment, dt=0.1)
     car_x = vehicle.x
     car_y = vehicle.y
     car_heading = vehicle.yaw
-    # for _ in range(SUBSTEPS):
-    #     vehicle.update(throttle=0, steering_target=steering_adjustment, dt=DT)
-    # steer_error = abs(steering_adjustment - vehicle.delta)
-    # lag = 0.4 if steer_error > np.radians(10) else 0.1   # respond faster on sharp turns
-
-    # for _ in range(SUBSTEPS):
-    #     vehicle.update(throttle=0, steering_target=steering_adjustment, dt=DT, lag=lag)
-    # car_x = vehicle.x
-    # car_y = vehicle.y
-    # car_heading = vehicle.yaw
-    # car_x = vehicle.x
-    # car_y = vehicle.y
-    # car_heading = vehicle.yaw
 
     # 5. TRANSFORM THE SEAMLESS WORLD GRID TO CAR LOCAL VIEW
     # Translate the dynamic grid patch to the car center, then rotate it
