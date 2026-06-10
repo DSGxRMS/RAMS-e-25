@@ -28,6 +28,12 @@ def encode_signature(path, start, goal):
     path = np.asarray(path, dtype=float)
     start = np.asarray(start, dtype=float)
     goal = np.asarray(goal, dtype=float)
+    if len(path) == 0:
+        path = np.vstack([start, goal])
+    else:
+        path = path.copy()
+        path[0] = start
+        path[-1] = goal
     axis = goal - start
     length = np.linalg.norm(axis)
     if length <= 1e-9:
@@ -51,7 +57,25 @@ def decode_signature(signature, start, goal):
 
     unit = axis / length
     normal = np.array([-unit[1], unit[0]])
-    return [start + length * (a * unit + l * normal) for a, l in signature]
+    path = [start + length * (a * unit + l * normal) for a, l in signature]
+    if not path:
+        return [start, goal]
+    path[0] = start.copy()
+    path[-1] = goal.copy()
+    return path
+
+
+def clamp_path_to_cones(path, start, goal):
+    start = np.asarray(start, dtype=float)
+    goal = np.asarray(goal, dtype=float)
+    if not path:
+        return [start, goal]
+    clamped = [np.asarray(point, dtype=float).copy() for point in path]
+    clamped[0] = start
+    clamped[-1] = goal
+    if len(clamped) == 1:
+        clamped.append(goal)
+    return clamped
 
 
 def load_signatures():
@@ -109,8 +133,10 @@ def main():
                     used_indices=used_indices,
                     seed=frame * 1000 + edge_idx,
                 )
+                path = clamp_path_to_cones(path, lookup[a], lookup[b])
                 signatures["edges"][key] = encode_signature(path, lookup[a], lookup[b])
                 save_signatures(signatures)
+            path = clamp_path_to_cones(path, lookup[a], lookup[b])
             routes.append({"edge": [a, b], "mode": mode, "path": path_to_json_path(path)})
 
         atomic_write_text(ROUTES_PATH, json.dumps({"frame": frame, "routes": routes}))
