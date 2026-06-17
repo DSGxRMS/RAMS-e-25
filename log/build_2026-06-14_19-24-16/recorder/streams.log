@@ -1,0 +1,17 @@
+[1.683s] Invoking command in '/home/daksh_gupta/sgmh_slam/build/recorder': PYTHONPATH=/home/daksh_gupta/sgmh_slam/build/recorder/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/daksh_gupta/sgmh_slam/build/recorder/build --no-deps symlink_data
+[2.248s] running develop
+[2.639s] running egg_info
+[2.640s] writing recorder.egg-info/PKG-INFO
+[2.640s] writing dependency_links to recorder.egg-info/dependency_links.txt
+[2.641s] writing entry points to recorder.egg-info/entry_points.txt
+[2.641s] writing requirements to recorder.egg-info/requires.txt
+[2.641s] writing top-level names to recorder.egg-info/top_level.txt
+[2.713s] reading manifest file 'recorder.egg-info/SOURCES.txt'
+[2.715s] writing manifest file 'recorder.egg-info/SOURCES.txt'
+[2.793s] running build_ext
+[2.794s] Creating /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder.egg-link (link to .)
+[2.797s] Installing recording = recorder.recorder_node:mainslam_node = recorder.slam_node:mainslam_launch script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+[2.798s] 
+[2.798s] Installed /home/daksh_gupta/sgmh_slam/build/recorder
+[2.798s] running symlink_data
+[2.883s] Invoked command in '/home/daksh_gupta/sgmh_slam/build/recorder' returned '0': PYTHONPATH=/home/daksh_gupta/sgmh_slam/build/recorder/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/daksh_gupta/sgmh_slam/build/recorder/build --no-deps symlink_data

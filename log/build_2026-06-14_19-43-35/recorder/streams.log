@@ -1,0 +1,18 @@
+[1.579s] Invoking command in '/home/daksh_gupta/sgmh_slam/build/recorder': PYTHONPATH=/home/daksh_gupta/sgmh_slam/build/recorder/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/daksh_gupta/sgmh_slam/build/recorder/build --no-deps symlink_data
+[2.170s] running develop
+[2.516s] running egg_info
+[2.516s] writing recorder.egg-info/PKG-INFO
+[2.517s] writing dependency_links to recorder.egg-info/dependency_links.txt
+[2.517s] writing entry points to recorder.egg-info/entry_points.txt
+[2.517s] writing requirements to recorder.egg-info/requires.txt
+[2.518s] writing top-level names to recorder.egg-info/top_level.txt
+[2.584s] reading manifest file 'recorder.egg-info/SOURCES.txt'
+[2.586s] writing manifest file 'recorder.egg-info/SOURCES.txt'
+[2.664s] running build_ext
+[2.665s] Creating /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder.egg-link (link to .)
+[2.667s] Installing recording script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+[2.667s] Installing slam_node script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+[2.668s] 
+[2.668s] Installed /home/daksh_gupta/sgmh_slam/build/recorder
+[2.669s] running symlink_data
+[2.746s] Invoked command in '/home/daksh_gupta/sgmh_slam/build/recorder' returned '0': PYTHONPATH=/home/daksh_gupta/sgmh_slam/build/recorder/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/daksh_gupta/sgmh_slam/build/recorder/build --no-deps symlink_data

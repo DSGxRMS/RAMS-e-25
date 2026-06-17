@@ -1,0 +1,19 @@
+[1.331s] Invoking command in '/home/daksh_gupta/sgmh_slam/build/recorder': PYTHONPATH=/home/daksh_gupta/sgmh_slam/build/recorder/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/daksh_gupta/sgmh_slam/build/recorder/build --no-deps symlink_data
+[1.703s] running develop
+[1.923s] running egg_info
+[1.923s] writing recorder.egg-info/PKG-INFO
+[1.924s] writing dependency_links to recorder.egg-info/dependency_links.txt
+[1.924s] writing entry points to recorder.egg-info/entry_points.txt
+[1.924s] writing requirements to recorder.egg-info/requires.txt
+[1.925s] writing top-level names to recorder.egg-info/top_level.txt
+[1.979s] reading manifest file 'recorder.egg-info/SOURCES.txt'
+[1.981s] writing manifest file 'recorder.egg-info/SOURCES.txt'
+[2.030s] running build_ext
+[2.033s] Creating /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder.egg-link (link to .)
+[2.035s] Installing landmark_mapper script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+[2.035s] Installing recording script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+[2.035s] Installing slam_node script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+[2.036s] 
+[2.036s] Installed /home/daksh_gupta/sgmh_slam/build/recorder
+[2.036s] running symlink_data
+[2.072s] Invoked command in '/home/daksh_gupta/sgmh_slam/build/recorder' returned '0': PYTHONPATH=/home/daksh_gupta/sgmh_slam/build/recorder/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/daksh_gupta/sgmh_slam/build/recorder/build --no-deps symlink_data

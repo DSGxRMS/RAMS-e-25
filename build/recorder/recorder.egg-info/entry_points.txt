@@ -1,0 +1,5 @@
+[console_scripts]
+landmark_mapper = recorder.landmark_mapper:main
+recording = recorder.recorder_node:main
+slam_node = recorder.slam_node:main
+

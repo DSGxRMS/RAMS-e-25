@@ -1,0 +1,15 @@
+running develop
+running egg_info
+writing recorder.egg-info/PKG-INFO
+writing dependency_links to recorder.egg-info/dependency_links.txt
+writing entry points to recorder.egg-info/entry_points.txt
+writing requirements to recorder.egg-info/requires.txt
+writing top-level names to recorder.egg-info/top_level.txt
+reading manifest file 'recorder.egg-info/SOURCES.txt'
+writing manifest file 'recorder.egg-info/SOURCES.txt'
+running build_ext
+Creating /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder.egg-link (link to .)
+Installing recording = recorder.recorder_node:mainslam_node = recorder.slam_node:mainslam_launch script to /home/daksh_gupta/sgmh_slam/install/recorder/lib/recorder
+
+Installed /home/daksh_gupta/sgmh_slam/build/recorder
+running symlink_data

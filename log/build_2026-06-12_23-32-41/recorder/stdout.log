@@ -1,0 +1,31 @@
+running egg_info
+creating ../../build/recorder/recorder.egg-info
+writing ../../build/recorder/recorder.egg-info/PKG-INFO
+writing dependency_links to ../../build/recorder/recorder.egg-info/dependency_links.txt
+writing entry points to ../../build/recorder/recorder.egg-info/entry_points.txt
+writing requirements to ../../build/recorder/recorder.egg-info/requires.txt
+writing top-level names to ../../build/recorder/recorder.egg-info/top_level.txt
+writing manifest file '../../build/recorder/recorder.egg-info/SOURCES.txt'
+reading manifest file '../../build/recorder/recorder.egg-info/SOURCES.txt'
+writing manifest file '../../build/recorder/recorder.egg-info/SOURCES.txt'
+running build
+running build_py
+creating /home/daksh_gupta/sgmh_slam/build/recorder/build
+creating /home/daksh_gupta/sgmh_slam/build/recorder/build/lib
+creating /home/daksh_gupta/sgmh_slam/build/recorder/build/lib/recorder
+copying recorder/__init__.py -> /home/daksh_gupta/sgmh_slam/build/recorder/build/lib/recorder
+running install
+running install_lib
+creating /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder
+copying /home/daksh_gupta/sgmh_slam/build/recorder/build/lib/recorder/__init__.py -> /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder
+byte-compiling /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder/__init__.py to __init__.cpython-38.pyc
+running install_data
+creating /home/daksh_gupta/sgmh_slam/install/recorder/share/ament_index
+creating /home/daksh_gupta/sgmh_slam/install/recorder/share/ament_index/resource_index
+creating /home/daksh_gupta/sgmh_slam/install/recorder/share/ament_index/resource_index/packages
+copying resource/recorder -> /home/daksh_gupta/sgmh_slam/install/recorder/share/ament_index/resource_index/packages
+copying package.xml -> /home/daksh_gupta/sgmh_slam/install/recorder/share/recorder
+running install_egg_info
+Copying ../../build/recorder/recorder.egg-info to /home/daksh_gupta/sgmh_slam/install/recorder/lib/python3.8/site-packages/recorder-0.0.0-py3.8.egg-info
+running install_scripts
+writing list of installed files to '/home/daksh_gupta/sgmh_slam/build/recorder/install.log'
