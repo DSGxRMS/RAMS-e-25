@@ -231,65 +231,38 @@ class SlamNode(Node):
 
     # ── core filter step ──────────────────────────────────────────────────────
 
+# --- UPDATE IN: class SlamNode(Node) > def _fuse_and_publish(self, cone_obs, stamp): ---
+
     def _fuse_and_publish(self, cone_obs: np.ndarray, stamp):
         # ── Startup Phase Bypass ──
         if self._global_poly_tree is None or len(self._landmark_pos) < 3:
-            # Blind odometry phase: just extract current mean
+            # Blind odometry phase
             x, y, theta = weighted_mean_pose(self._hypotheses)
         else:
             # Generate the local RRT* stochastic constellation
             local_poly = generate_stochastic_constellation(cone_obs, seed=self._frame)
             
-            # 1. CAPTURE THE CORRECTION (Constellation Matching)
-            match_result = self.matcher.match(
-                cone_obs, local_poly, 
-                self._landmark_pos, self._global_poly
+            # Use the Particle Filter's natural weighting (Chamfer distance)
+            # This completely prevents aliasing/teleporting because the particles 
+            # are naturally constrained to the local area by odometry propagation!
+            self._hypotheses = weigh(
+                self._hypotheses,
+                local_poly,
+                self._global_poly,  # Pass the raw polygon array, weigh() builds the tree
+                sigma=self._sigma,
             )
+            self._hypotheses = systematic_resample(self._hypotheses, n=self._n)
 
-            # 2. CORRECT THE ODOMETRY POSE
-            if match_result is not None:
-                # The matcher returns the absolute optimal global pose aligning the shapes
-                opt_x, opt_y, opt_theta, err = match_result
-                
-                # Get the filter's current drifting estimation
-                pf_x, pf_y, pf_theta = weighted_mean_pose(self._hypotheses)
-                
-                # Compute the drift delta
-                delta_x = opt_x - pf_x
-                delta_y = opt_y - pf_y
-                delta_theta = (opt_theta - pf_theta + math.pi) % (2 * math.pi) - math.pi
-                
-                # Apply correction factor directly to ALL particles to cancel drift
-                for h in self._hypotheses:
-                    h.x += delta_x
-                    h.y += delta_y
-                    h.theta = (h.theta + delta_theta + math.pi) % (2 * math.pi) - math.pi
-                    
-                self.get_logger().info(
-                    f"Constellation Lock! Drift Corrected: dx={delta_x:.2f}, dy={delta_y:.2f}", 
-                    throttle_duration_sec=1.0
-                )
-            else:
-                # Fallback: If no exact shape match, use standard particle weighing (Chamfer)
-                self._hypotheses = weigh(
-                    self._hypotheses,
-                    local_poly,
-                    self._global_poly_tree,
-                    sigma=self._sigma,
-                )
-                self._hypotheses = systematic_resample(self._hypotheses, n=self._n)
-
-            # Extract the freshly corrected pose
-            bh = best_hypothesis(self._hypotheses)   
+            # Extract the smoothly refined pose
             x, y, theta = weighted_mean_pose(self._hypotheses)
 
         # Write slam_state.json for file-based background workers
+        bh = best_hypothesis(self._hypotheses)
         self._frame += 1
         write_slam_state(self._frame, self._hypotheses)
 
         # 3. FEED THE MAPPER
-        # Publishing this corrected (x, y, theta) pose triggers the landmark_mapper_node 
-        # to project the next LiDAR frame perfectly aligned with the existing map graph!
+        # Publish the smoothly corrected pose
         pose_msg = PoseStamped()
         pose_msg.header.stamp    = stamp
         pose_msg.header.frame_id = "map"
@@ -308,17 +281,17 @@ class SlamNode(Node):
             self._part_pub.publish(
                 _particles_to_pointcloud(self._hypotheses, "map", stamp)
             )
-        
-            # Extract the freshly corrected pose
 
-
-        self.get_logger().info(
-            f"frame={self._frame:4d}  "
-            f"best=({bh.x:.2f},{bh.y:.2f},{math.degrees(bh.theta):.1f}°)  "
-            f"mean=({x:.2f},{y:.2f})  "
-            f"alive={len(self._hypotheses)}",
-            throttle_duration_sec=0.5,
-        )
+        try:
+            self.get_logger().info(
+                f"frame={self._frame:4d}  "
+                f"best=({bh.x:.2f},{bh.y:.2f},{math.degrees(bh.theta):.1f}°)  "
+                f"mean=({x:.2f},{y:.2f})  "
+                f"alive={len(self._hypotheses)}",
+                throttle_duration_sec=0.5,
+            )
+        except UnboundLocalError :
+            print('bh not defined')
 
 
 def main(args=None):

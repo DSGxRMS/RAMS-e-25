@@ -22,7 +22,7 @@ from rclpy.qos import (
 )
 
 
-MATCH_RADIUS = 0.8
+MATCH_RADIUS = 1.0
 
 
 
@@ -100,22 +100,23 @@ class LandmarkMapper(Node):
         self.map["landmarks"] = survivors
         save_landmark_map(self.map)
 
+# --- UPDATE IN: landmark_mapper_node.py ---
+
     def cone_callback(self, msg):
+        self.frame_counter += 1
 
         if self.pose is None:
             return
 
         px, py, yaw = self.pose
-
         c = math.cos(yaw)
         s = math.sin(yaw)
 
-        for p in pc2.read_points(
-            msg,
-            field_names=("x", "y"),
-            skip_nans=True
-        ):
+        # Reset the collision flag for this new frame
+        for lm in self.map["landmarks"]:
+            lm["updated_this_frame"] = False
 
+        for p in pc2.read_points(msg, field_names=("x", "y"), skip_nans=True):
             lx = float(p[0])
             ly = float(p[1])
 
@@ -125,54 +126,46 @@ class LandmarkMapper(Node):
             self.insert_landmark(wx, wy)
 
     def insert_landmark(self, x, y):
-
-        confirmed = self.confirmed_landmarks()
-
-        if len(confirmed) >= 10:
-            search_landmarks = confirmed
-        else:
-            search_landmarks = self.map["landmarks"]
+        # Only search landmarks that haven't already been claimed by another cone in this exact frame!
+        valid_landmarks = [lm for lm in self.map["landmarks"] if not lm.get("updated_this_frame", False)]
 
         best = None
         best_dist = float("inf")
 
-        for landmark in search_landmarks:
-
-            dist = np.hypot(
-                landmark["x"] - x,
-                landmark["y"] - y
-            )
-
+        for landmark in valid_landmarks:
+            dist = np.hypot(landmark["x"] - x, landmark["y"] - y)
             if dist < best_dist:
                 best_dist = dist
                 best = landmark
 
         if best is not None and best_dist < MATCH_RADIUS:
-
-            if best.get("last_seen_frame", -1) == self.frame_counter:
-                return
-
-            n = best["observations"]
-
+            # 1. MATCH FOUND: Update position and increment observations!
+            n = best.get("observations", 1)
             alpha = min(0.2, 1.0 / (n + 1))
 
             best["x"] += alpha * (x - best["x"])
             best["y"] += alpha * (y - best["y"])
-
             best["observations"] += 1
+            
+            # CRITICAL FIX: Update the time it was seen so it doesn't get deleted!
+            best["last_seen_frame"] = self.frame_counter
+            best["updated_this_frame"] = True
 
         else:
+            # 2. NO MATCH: Create a brand new landmark
             self.map["landmarks"].append(
                 {
-                    "id": self.map["next_id"],
+                    "id": self.map.get("next_id", 0),
                     "x": float(x),
                     "y": float(y),
                     "observations": 1,
                     "last_seen_frame": self.frame_counter,
-                    "created_at": self.frame_counter,  # <--- ADD THIS
+                    "created_at": self.frame_counter,
+                    "updated_this_frame": True
                 }
             )
-            self.map["next_id"] += 1
+            self.map["next_id"] = self.map.get("next_id", 0) + 1
+            
     def confirmed_landmarks(self):
         return [
             lm
