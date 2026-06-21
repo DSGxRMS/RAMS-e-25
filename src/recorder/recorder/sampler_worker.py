@@ -17,8 +17,6 @@ from recorder.slam_core import (
     VehicleState,
     build_base_block,
     cones_in_view,
-    local_cones,
-    load_track,
     magnetic_field_samples,
     read_state,
     read_json,
@@ -26,6 +24,7 @@ from recorder.slam_core import (
     atomic_write_npz,
     signature_key,
     world_to_local,
+    CONE_OBS_PATH,
     SIGNATURES_PATH,
     # ── new imports from slam_core additions ──
     read_slam_state,
@@ -61,6 +60,13 @@ def load_signature_pairs():
             continue
     return pairs
 
+def read_cone_obs():
+    try:
+        with np.load(CONE_OBS_PATH, allow_pickle=False) as data:
+            return data["cones"].copy()
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
 
 def prune_samples_near_signed_edges(samples, visible, radius=0.28):
     from scipy.spatial import cKDTree
@@ -91,7 +97,6 @@ def prune_samples_near_signed_edges(samples, visible, radius=0.28):
 
 
 def main():
-    df         = load_track()
     base_block = build_base_block()
     last_frame = -1
     print("sampler_worker: waiting for vehicle state")
@@ -103,8 +108,17 @@ def main():
             time.sleep(0.02)
             continue
 
-        local_df      = local_cones(df, state)
-        visible       = cones_in_view(local_df)
+        raw_cones = read_cone_obs()
+        if raw_cones is None or len(raw_cones) == 0:
+            time.sleep(0.02)
+            continue
+        cone_ids  = np.arange(len(raw_cones))
+        local_df  = pd.DataFrame({
+            "cone_id": cone_ids,
+            "x": raw_cones[:, 0],
+            "y": raw_cones[:, 1],
+        })
+        visible = cones_in_view(local_df)
         world_grid    = rolling_world_grid(state, base_block)
         local_grid    = world_to_local(world_grid, state)
         circle_samples = magnetic_field_samples(

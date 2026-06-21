@@ -45,6 +45,24 @@ class VehicleState:
     heading: float
 
 
+def decode_signature(signature, start, goal):
+    start = np.asarray(start, dtype=float)
+    goal = np.asarray(goal, dtype=float)
+    axis = goal - start
+    length = np.linalg.norm(axis)
+    if length <= 1e-9:
+        return [start, goal]
+
+    unit = axis / length
+    normal = np.array([-unit[1], unit[0]])
+    path = [start + length * (a * unit + l * normal) for a, l in signature]
+    if not path:
+        return [start, goal]
+    path[0] = start.copy()
+    path[-1] = goal.copy()
+    return path
+
+    
 def ensure_runtime() -> None:
     RUNTIME_DIR.mkdir(exist_ok=True)
 
@@ -54,6 +72,16 @@ def load_landmark_map():
         {"next_id": 0, "landmarks": []}
     )
 
+def read_routes() -> Optional[np.ndarray]:
+    data = read_json(ROUTES_PATH, None)
+    if data is None or not data.get("routes"):
+        return None
+    points = []
+    for route in data["routes"]:
+        points.extend(route["path"])
+    if not points:
+        return None
+    return np.array(points, dtype=float)
 
 def save_landmark_map(data):
     atomic_write_text(
@@ -334,6 +362,10 @@ SLAM_ROUGHEN_XY        = 0.008    # metres  — jitter after resampling
 SLAM_ROUGHEN_THETA     = 0.004    # radians — jitter after resampling
 SLAM_MIN_PARTICLES     = 8        # floor: never resample below this many
 
+CONE_OBS_PATH = BASE_DIR / "cone_obs.npz"
+
+def write_cone_obs(cone_obs: np.ndarray, frame: int):
+    atomic_write_npz(CONE_OBS_PATH, frame=np.array([frame]), cones=cone_obs)
 
 # ── Hypothesis dataclass ──────────────────────────────────────────────────────
 @dataclass
@@ -556,179 +588,3 @@ def write_slam_state(frame: int, hypotheses: List[Hypothesis]) -> None:
 def read_slam_state() -> Optional[dict]:
     return read_json(SLAM_STATE_PATH)
 
-class ConstellationMatcher:
-    """
-    Performs translation-and-rotation invariant matching between local and global maps.
-    It uses real cones as geometric keypoints and the dense sampled paths as shape descriptors
-    to compute exact spatial corrections.
-    """
-    def __init__(self, distance_tolerance=0.45, max_chamfer_error=1.2):
-        self.dist_tol = distance_tolerance     # Max difference in pairwise cone distance (meters)
-        self.max_error = max_chamfer_error     # Max acceptable average polygon deviation (meters)
-
-    def _estimate_initial_transform(self, src_pair: np.ndarray, dst_pair: np.ndarray):
-        """Computes the 2D rigid transform (dx, dy, dtheta) aligning src_pair to dst_pair."""
-        src_center = np.mean(src_pair, axis=0)
-        dst_center = np.mean(dst_pair, axis=0)
-        
-        src_vec = src_pair[1] - src_pair[0]
-        dst_vec = dst_pair[1] - dst_pair[0]
-        
-        # Rotation angle between vectors
-        theta = math.atan2(dst_vec[1], dst_vec[0]) - math.atan2(src_vec[1], src_vec[0])
-        theta = (theta + math.pi) % (2 * math.pi) - math.pi
-        
-        c, s = math.cos(theta), math.sin(theta)
-        R = np.array([[c, -s], [s, c]])
-        
-        t = dst_center - R @ src_center
-        return t, theta, R
-
-    def _apply_transform(self, points: np.ndarray, t: np.ndarray, R: np.ndarray):
-        """Applies translation and rotation to an Nx2 array of points."""
-        return (R @ points.T).T + t
-
-    def _refine_kabsch(self, proj_local_poly, global_poly, tree_global_poly, initial_t, initial_theta):
-        """
-        Refines the alignment using the dense polygon structures via SVD.
-        This provides the highly accurate, noise-tolerant final correction.
-        """
-        # Find nearest neighbors for all projected local points
-        dists, idxs = tree_global_poly.query(proj_local_poly)
-        
-        # Filter outliers (rejects sensor noise/occlusions)
-        valid = dists < self.max_error
-        src_valid = proj_local_poly[valid]
-        dst_valid = global_poly[idxs[valid]]
-        
-        if len(src_valid) < 4:
-            return initial_t[0], initial_t[1], initial_theta # Fallback to initial guess if too sparse
-            
-        # Kabsch Algorithm (SVD) on dense shape points
-        src_center = np.mean(src_valid, axis=0)
-        dst_center = np.mean(dst_valid, axis=0)
-        
-        AA = src_valid - src_center
-        BB = dst_valid - dst_center
-        
-        H = AA.T @ BB
-        U, S, Vt = np.linalg.svd(H)
-        R_icp = Vt.T @ U.T
-        
-        # Reflection check
-        if np.linalg.det(R_icp) < 0:
-            Vt[1, :] *= -1
-            R_icp = Vt.T @ U.T
-            
-        t_icp = dst_center - R_icp @ src_center
-        
-        # Combine initial guess with SVD refinement mathematically: 
-        # P_final = R_icp @ (R_init @ P + t_init) + t_icp
-        c_init, s_init = math.cos(initial_theta), math.sin(initial_theta)
-        R_init = np.array([[c_init, -s_init], [s_init, c_init]])
-        
-        Final_R = R_icp @ R_init
-        Final_t = R_icp @ initial_t + t_icp
-        Final_theta = math.atan2(Final_R[1, 0], Final_R[0, 0])
-        
-        return Final_t[0], Final_t[1], Final_theta
-
-    def match(self, local_cones, local_poly, global_cones, global_poly):
-        """
-        Matches a local frame to the global map.
-        Inputs: 
-            local_cones, global_cones: (N, 2) arrays of real cone keypoints
-            local_poly, global_poly: (M, 2) arrays of dense route paths/boundaries
-        Returns:
-            (delta_x, delta_y, delta_theta, best_error) or None if no valid match.
-        """
-        if len(local_cones) < 2 or len(global_cones) < 2 or len(local_poly) == 0 or len(global_poly) == 0:
-            return None
-            
-        tree_global_poly = cKDTree(global_poly)
-        
-        best_error = float('inf')
-        best_transform = None
-        
-        # 1. Look for invariant geometry matches (Pairwise cone distances)
-        for i in range(len(local_cones)):
-            for j in range(i + 1, len(local_cones)):
-                lc_dist = np.linalg.norm(local_cones[i] - local_cones[j])
-                
-                for m in range(len(global_cones)):
-                    for n in range(m + 1, len(global_cones)):
-                        gc_dist = np.linalg.norm(global_cones[m] - global_cones[n])
-                        
-                        # 2. Distance matches! Extract Initial Transform Candidates
-                        if abs(lc_dist - gc_dist) <= self.dist_tol:
-                            # Test both possible heading alignments for the pair
-                            pairs_to_test = [
-                                (np.array([local_cones[i], local_cones[j]]), np.array([global_cones[m], global_cones[n]])),
-                                (np.array([local_cones[i], local_cones[j]]), np.array([global_cones[n], global_cones[m]]))
-                            ]
-                            
-                            for src, dst in pairs_to_test:
-                                t, theta, R = self._estimate_initial_transform(src, dst)
-                                
-                                # 3. Project dense polygon and score via Chamfer Distance
-                                proj_local_poly = self._apply_transform(local_poly, t, R)
-                                dists, _ = tree_global_poly.query(proj_local_poly)
-                                err = float(np.mean(dists))
-                                
-                                if err < best_error:
-                                    best_error = err
-                                    best_transform = (t, theta, proj_local_poly)
-        
-        if best_error <= self.max_error and best_transform is not None:
-            t_init, theta_init, proj_poly = best_transform
-            
-            # 4. Refine match using SVD on the dense shapes
-            dx, dy, dtheta = self._refine_kabsch(
-                proj_poly, global_poly, tree_global_poly, t_init, theta_init
-            )
-            return dx, dy, dtheta, best_error
-            
-        return None
-
-def generate_stochastic_constellation(cones_array, seed=42):
-    """
-    Uses the original randomly sampled points (magnetic field) and 
-    greedy RRT* algorithms to generate the dense constellation shape.
-    """
-    if len(cones_array) < 2:
-        return np.asarray(cones_array, dtype=float)
-        
-    df = pd.DataFrame(cones_array, columns=["x", "y"])
-    df["cone_id"] = df.index
-    
-    # 1. Find local edges between visible cones
-    edges = local_nn_edges(df, neighbors=2, max_distance=6.0)
-    
-    # 2. Generate random sampled points (magnetic field)
-    circle_samples = magnetic_field_samples(cones_array, seed=seed)
-    
-    # Generate a background bounding-box grid for the greedy NN to pathfind through
-    min_x, min_y = np.min(cones_array, axis=0) - 2.0
-    max_x, max_y = np.max(cones_array, axis=0) + 2.0
-    grid_x, grid_y = np.meshgrid(np.arange(min_x, max_x, 0.4), np.arange(min_y, max_y, 0.4))
-    grid_samples = np.vstack([grid_x.ravel(), grid_y.ravel()]).T
-    
-    all_samples = np.vstack([grid_samples, circle_samples]) if len(circle_samples) else grid_samples
-    
-    poly_points = [c for c in cones_array] # Always include the raw cone coordinates
-    used_indices = set()
-    
-    # 3. Connect the edges using your connector_algorithms.py logic
-    for edge_idx, (a, b) in enumerate(edges):
-        start = cones_array[a]
-        goal = cones_array[b]
-        mode, path = connect_edge(
-            start, goal, 
-            all_samples, circle_samples, 
-            used_indices=used_indices, 
-            seed=seed + edge_idx
-        )
-        if path:
-            poly_points.extend(path)
-            
-    return np.array(poly_points, dtype=float)

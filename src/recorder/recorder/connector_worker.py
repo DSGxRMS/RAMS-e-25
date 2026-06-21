@@ -12,6 +12,7 @@ from recorder.slam_core import (
     path_to_json_path,
     read_json,
     signature_key,
+    decode_signature
 )
 
 
@@ -44,24 +45,6 @@ def encode_signature(path, start, goal):
     along = (rel @ unit) / length
     lateral = (rel @ normal) / length
     return [[float(a), float(l)] for a, l in zip(along, lateral)]
-
-
-def decode_signature(signature, start, goal):
-    start = np.asarray(start, dtype=float)
-    goal = np.asarray(goal, dtype=float)
-    axis = goal - start
-    length = np.linalg.norm(axis)
-    if length <= 1e-9:
-        return [start, goal]
-
-    unit = axis / length
-    normal = np.array([-unit[1], unit[0]])
-    path = [start + length * (a * unit + l * normal) for a, l in signature]
-    if not path:
-        return [start, goal]
-    path[0] = start.copy()
-    path[-1] = goal.copy()
-    return path
 
 
 def clamp_path_to_cones(path, start, goal):

@@ -15,7 +15,6 @@ Writes:
 """
 
 import math
-
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -41,13 +40,12 @@ from recorder.slam_core import (
     weighted_mean_pose,
     write_slam_state,
     load_landmark_map,
-    generate_stochastic_constellation,
-    ConstellationMatcher,   # <--- ADDED: Import the SVD Matcher
     SLAM_N_PARTICLES,
 )
 
 from scipy.spatial import cKDTree
 
+ROUTES_PATH = BASE_DIR / "routes.json"
 
 def _quat_to_yaw(q) -> float:
     return math.atan2(
@@ -60,6 +58,20 @@ def _yaw_to_quat(yaw: float):
     """Return (x, y, z, w) quaternion from a yaw angle."""
     return 0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)
 
+def read_routes() -> Optional[np.ndarray]:
+    """
+    Read decoded local-frame path points from routes.json.
+    Returns (N, 2) array of all path points concatenated, or None.
+    """
+    data = read_json(ROUTES_PATH, None)
+    if data is None or not data.get("routes"):
+        return None
+    points = []
+    for route in data["routes"]:
+        points.extend(route["path"])
+    if not points:
+        return None
+    return np.array(points, dtype=float)
 
 def _odom_delta(prev: VehicleState, curr: VehicleState):
     dtheta = (curr.heading - prev.heading + math.pi) % (2 * math.pi) - math.pi
@@ -78,6 +90,36 @@ def _particles_to_pointcloud(hypotheses, frame_id: str, stamp) -> PointCloud2:
     header.stamp    = stamp
     return pc2.create_cloud_xyz32(header, points)
 
+def _load_samples():
+    try:
+        with np.load(SAMPLES_PATH, allow_pickle=False) as d:
+            return d["all_samples"].copy()
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+def _associate_cones_to_landmarks(cone_obs: np.ndarray, pose, landmark_map: dict, max_dist: float = 2.0):
+    landmarks = [lm for lm in landmark_map.get("landmarks", []) if lm.get("observations", 0) >= 3]
+    if not landmarks:
+        return None
+
+    lm_pos = np.array([[lm["x"], lm["y"]] for lm in landmarks], dtype=float)
+    lm_ids = np.array([lm["id"] for lm in landmarks], dtype=float)
+
+    cos_h, sin_h = np.cos(pose.theta), np.sin(pose.theta)
+    R = np.array([[cos_h, -sin_h], [sin_h, cos_h]])
+    world_cones = (R @ cone_obs.T).T + np.array([pose.x, pose.y])
+
+    tree = cKDTree(lm_pos)
+    dists, idxs = tree.query(world_cones, k=1)
+    matched = dists < max_dist
+    if not np.any(matched):
+        return None
+
+    return np.column_stack([
+        cone_obs[matched, 0],
+        cone_obs[matched, 1],
+        lm_ids[idxs[matched]],
+    ])
 
 class SlamNode(Node):
 
@@ -150,25 +192,41 @@ class SlamNode(Node):
     # --- NEW METHOD: Add inside class SlamNode(Node) ---
 
     def _update_global_map(self):
-        """Builds the global map AND precomputes the global RRT* constellation."""
         map_data = load_landmark_map()
         if not map_data:
             return
 
         landmarks = map_data.get("landmarks", [])
         valid_landmarks = [lm for lm in landmarks if lm.get("observations", 0) >= 3]
-        
-        if len(valid_landmarks) >= 3:
-            self._landmark_pos = np.array([[lm["x"], lm["y"]] for lm in valid_landmarks], dtype=float)
-            
-            # Generate the global RRT* constellation map
-            self._global_poly = generate_stochastic_constellation(self._landmark_pos, seed=99)
-            
-            # Precompute the KDTree here to save massive CPU in the particle loop
-            self._global_poly_tree = cKDTree(self._global_poly)
-        else:
+
+        if len(valid_landmarks) < 3:
             self._landmark_pos = np.empty((0, 2), dtype=float)
             self._global_poly_tree = None
+            return
+
+        self._landmark_pos = np.array([[lm["x"], lm["y"]] for lm in valid_landmarks], dtype=float)
+        lm_lookup = {lm["id"]: np.array([lm["x"], lm["y"]], dtype=float) for lm in valid_landmarks}
+
+        # decode every known signature into world-frame path points
+        signatures = read_json(SIGNATURES_PATH, {"edges": {}}) or {"edges": {}}
+        world_points = []
+        for key, signature in signatures["edges"].items():
+            try:
+                a, b = (int(x) for x in key.split(":"))
+            except ValueError:
+                continue
+            if a not in lm_lookup or b not in lm_lookup:
+                continue
+            path = decode_signature(signature, lm_lookup[a], lm_lookup[b])
+            world_points.extend(path)
+
+        if world_points:
+            self._global_poly = np.array(world_points, dtype=float)
+        else:
+            # fallback: no signatures learned yet, use raw landmark positions
+            self._global_poly = magnetic_field_samples(self._landmark_pos, seed=99)
+
+        self._global_poly_tree = cKDTree(self._global_poly)
 
 
     # ── callbacks ─────────────────────────────────────────────────────────────
@@ -228,7 +286,6 @@ class SlamNode(Node):
         # Store as pending — fuse on the next odom tick so motion always precedes
         # observation (standard predict → update order)
         self._pending_obs = cone_obs
-
     # ── core filter step ──────────────────────────────────────────────────────
 
 # --- UPDATE IN: class SlamNode(Node) > def _fuse_and_publish(self, cone_obs, stamp): ---
@@ -240,8 +297,12 @@ class SlamNode(Node):
             x, y, theta = weighted_mean_pose(self._hypotheses)
         else:
             # Generate the local RRT* stochastic constellation
-            local_poly = generate_stochastic_constellation(cone_obs, seed=self._frame)
-            
+            local_poly = read_routes()
+            if local_poly is None:
+                data = _load_samples()
+                if data is None:
+                    return
+                local_poly = data["all_samples"]
             # Use the Particle Filter's natural weighting (Chamfer distance)
             # This completely prevents aliasing/teleporting because the particles 
             # are naturally constrained to the local area by odometry propagation!
@@ -260,6 +321,10 @@ class SlamNode(Node):
         bh = best_hypothesis(self._hypotheses)
         self._frame += 1
         write_slam_state(self._frame, self._hypotheses)
+        landmark_map = load_landmark_map() or {}
+        associated = _associate_cones_to_landmarks(cone_obs, bh, landmark_map)
+        if associated is not None:
+            write_cone_obs(associated, self._frame)
 
         # 3. FEED THE MAPPER
         # Publish the smoothly corrected pose
