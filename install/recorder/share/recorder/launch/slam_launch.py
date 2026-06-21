@@ -1,1 +1,0 @@
-/home/daksh_gupta/sgmh_slam/build/recorder/launch/slam_launch.py
