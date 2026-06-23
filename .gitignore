@@ -17,3 +17,5 @@ multiple_terminals/
 log/
 install/
 build/
+.vscode/
+src/.vscode/

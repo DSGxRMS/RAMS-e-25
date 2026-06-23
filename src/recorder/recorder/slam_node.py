@@ -40,18 +40,25 @@ from recorder.slam_core import (
     weighted_mean_pose,
     write_slam_state,
     load_landmark_map,
+    read_json,
     SLAM_N_PARTICLES,
+    ROUTES_PATH,
+    SAMPLES_PATH,
+    SIGNATURES_PATH,
+    decode_signature,
+    magnetic_field_samples,
+    write_cone_obs
 )
 
+from typing import Optional
 from scipy.spatial import cKDTree
-
-ROUTES_PATH = BASE_DIR / "routes.json"
 
 def _quat_to_yaw(q) -> float:
     return math.atan2(
         2.0 * (q.w * q.z + q.x * q.y),
         1.0 - 2.0 * (q.y * q.y + q.z * q.z),
     )
+
 
 
 def _yaw_to_quat(yaw: float):
@@ -92,8 +99,8 @@ def _particles_to_pointcloud(hypotheses, frame_id: str, stamp) -> PointCloud2:
 
 def _load_samples():
     try:
-        with np.load(SAMPLES_PATH, allow_pickle=False) as d:
-            return d["all_samples"].copy()
+        with np.load(SAMPLES_PATH, allow_pickle=False) as data:
+            return {key: data[key].copy() for key in data.files}
     except (FileNotFoundError, OSError, ValueError):
         return None
 
@@ -111,6 +118,7 @@ def _associate_cones_to_landmarks(cone_obs: np.ndarray, pose, landmark_map: dict
 
     tree = cKDTree(lm_pos)
     dists, idxs = tree.query(world_cones, k=1)
+    print(f"[assoc] cone_obs={len(cone_obs)} min_dist={dists.min():.2f} max_dist={dists.max():.2f} matched={np.sum(dists < max_dist)}", flush=True)
     matched = dists < max_dist
     if not np.any(matched):
         return None
@@ -154,7 +162,6 @@ class SlamNode(Node):
         self._global_poly_tree = None
         
         # Initialize the Constellation Matcher engine
-        self.matcher = ConstellationMatcher(distance_tolerance=0.45, max_chamfer_error=1.2)
 
         self.create_timer(1.0, self._update_global_map)
 

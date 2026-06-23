@@ -25,6 +25,8 @@ SAMPLES_PATH = RUNTIME_DIR / "samples.npz"
 ROUTES_PATH = RUNTIME_DIR / "routes.json"
 LANDMARK_MAP_PATH = RUNTIME_DIR / "landmark_map.json"
 SIGNATURES_PATH = RUNTIME_DIR / "signatures.json"
+CONE_OBS_PATH = RUNTIME_DIR / "cone_obs.npz"
+RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
 
 BOX_LENGTH = 4.0
 BOX_WIDTH = 5.0
@@ -195,10 +197,10 @@ def local_cones(df: pd.DataFrame, state: VehicleState) -> pd.DataFrame:
 
 def cones_in_view(local_df: pd.DataFrame) -> pd.DataFrame:
     mask = (
-        (local_df["x"] >= CAR_LENGTH / 2)
-        & (local_df["x"] <= CAR_LENGTH / 2 + BOX_LENGTH)
-        & (local_df["y"] >= -BOX_WIDTH / 2)
-        & (local_df["y"] <= BOX_WIDTH / 2)
+        (local_df["x"] >= 0.2)
+        & (local_df["x"] <= 15.0)
+        & (local_df["y"] >= -8.0)
+        & (local_df["y"] <= 8.0)
     )
     return local_df.loc[mask].copy()
 
@@ -362,7 +364,6 @@ SLAM_ROUGHEN_XY        = 0.008    # metres  — jitter after resampling
 SLAM_ROUGHEN_THETA     = 0.004    # radians — jitter after resampling
 SLAM_MIN_PARTICLES     = 8        # floor: never resample below this many
 
-CONE_OBS_PATH = BASE_DIR / "cone_obs.npz"
 
 def write_cone_obs(cone_obs: np.ndarray, frame: int):
     atomic_write_npz(CONE_OBS_PATH, frame=np.array([frame]), cones=cone_obs)

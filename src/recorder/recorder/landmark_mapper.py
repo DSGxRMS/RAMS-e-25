@@ -22,7 +22,7 @@ from rclpy.qos import (
 )
 
 
-MATCH_RADIUS = 1.0
+MATCH_RADIUS = 1.4
 
 
 
