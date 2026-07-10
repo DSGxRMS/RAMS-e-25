@@ -26,6 +26,7 @@ setup(
             'sampler_worker = hypothesis.sampler_worker:main',
             'connector_worker = hypothesis.connector_worker:main',
             'visualizer = hypothesis.visualizer:main',
+            'esekf_node = hypothesis.esekf_node:main',
         ],
     },
 )

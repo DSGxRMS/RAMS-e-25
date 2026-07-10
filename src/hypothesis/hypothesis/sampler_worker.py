@@ -157,6 +157,75 @@ def prune_samples_near_signed_edges(samples, visible, radius=0.28):
     return samples[keep]
 
 
+def build_visible_cones(raw_cones, state, tracks, next_track_id):
+    """Run the existing persistent tracking and visibility pipeline unchanged."""
+    _, next_track_id = assign_persistent_cone_ids(
+        raw_cones,
+        state,
+        tracks,
+        next_track_id,
+    )
+    tracked_local = tracked_cones_in_local_frame(tracks, state)
+    visible = cones_in_view(tracked_local)
+    return tracked_local, visible, next_track_id
+
+
+def build_candidate_samples(state, visible, base_block):
+    """Build the existing grid and magnetic samples without adding edge samples."""
+    world_grid = rolling_world_grid(state, base_block)
+    local_grid = world_to_local(world_grid, state)
+    circle_samples = magnetic_field_samples(
+        visible[["x", "y"]].to_numpy(),
+        seed=42,
+    )
+    local_grid = prune_samples_near_signed_edges(
+        local_grid,
+        visible,
+    )
+    circle_samples = prune_samples_near_signed_edges(
+        circle_samples,
+        visible,
+        radius=0.2,
+    )
+    all_samples = (
+        np.vstack([local_grid, circle_samples])
+        if len(circle_samples)
+        else local_grid
+    )
+    return {
+        "local_grid": local_grid,
+        "circle_samples": circle_samples,
+        "all_samples": all_samples,
+    }
+
+
+def build_sampling_payload(
+    state,
+    hypotheses,
+    tracked_local,
+    visible,
+    sample_sets,
+):
+    """Create the NPZ payload shared with connector_worker and the visualizer."""
+    return {
+        "frame": np.array([state.frame]),
+        "state_pose": np.array(
+            [state.car_x, state.car_y, state.heading],
+            dtype=float,
+        ),
+        "hypotheses": hypotheses,
+        "local_grid": sample_sets["local_grid"],
+        "circle_samples": sample_sets["circle_samples"],
+        "all_samples": sample_sets["all_samples"],
+        "tracked_cones": tracked_local[["cone_id", "x", "y"]].to_numpy(
+            dtype=float
+        ),
+        "visible_cones": visible[["cone_id", "x", "y"]].to_numpy(
+            dtype=float
+        ),
+    }
+
+
 def main():
     base_block = build_base_block()
     last_frame = -1
@@ -178,45 +247,32 @@ def main():
         if raw_cones is None or len(raw_cones) == 0:
             time.sleep(0.02)
             continue
-        _, next_track_id = assign_persistent_cone_ids(
+        local_df, visible, next_track_id = build_visible_cones(
             raw_cones,
             state,
             tracks,
             next_track_id,
         )
-        local_df = tracked_cones_in_local_frame(tracks, state)
-        visible = cones_in_view(local_df)
-        world_grid    = rolling_world_grid(state, base_block)
-        local_grid    = world_to_local(world_grid, state)
-        circle_samples = magnetic_field_samples(
-            visible[["x", "y"]].to_numpy(),
-            seed=42,
+        sample_sets = build_candidate_samples(
+            state,
+            visible,
+            base_block,
         )
-        local_grid     = prune_samples_near_signed_edges(local_grid, visible)
-        circle_samples = prune_samples_near_signed_edges(circle_samples, visible, radius=0.2)
-        all_samples = (
-            np.vstack([local_grid, circle_samples])
-            if len(circle_samples)
-            else local_grid
+        payload = build_sampling_payload(
+            state,
+            hypotheses,
+            local_df,
+            visible,
+            sample_sets,
         )
-        atomic_write_npz(
-            SAMPLES_PATH,
-            frame=np.array([state.frame]),
-            state_pose=np.array(
-                [state.car_x, state.car_y, state.heading],
-                dtype=float,
-            ),
-            hypotheses=hypotheses,
-            local_grid=local_grid,
-            circle_samples=circle_samples,
-            all_samples=all_samples,
-            tracked_cones=local_df[["cone_id", "x", "y"]].to_numpy(dtype=float),
-            visible_cones=visible[["cone_id", "x", "y"]].to_numpy(dtype=float),
-        )
+        atomic_write_npz(SAMPLES_PATH, **payload)
         last_frame = state.frame
         print(
             f"sampler_worker: frame={state.frame} "
-            f"samples={len(all_samples)} cones={len(visible)} tracks={len(tracks)}",
+            f"grid={len(sample_sets['local_grid'])} "
+            f"magnetic={len(sample_sets['circle_samples'])} "
+            f"samples={len(sample_sets['all_samples'])} "
+            f"cones={len(visible)} tracks={len(tracks)}",
             flush=True,
         )
 

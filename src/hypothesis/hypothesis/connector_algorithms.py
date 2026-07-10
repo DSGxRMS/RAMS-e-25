@@ -101,11 +101,11 @@ def greedy_nn_path(
     samples,
     sample_tree=None,
     used_indices=None,
-    step_radius=0.9,
-    corridor_radius=0.65,
-    goal_threshold=0.28,
-    max_backtrack=0.15,
-    max_iterations=45,
+    step_radius=1.2,          # increased from 0.9
+    corridor_radius=0.8,      # increased from 0.65
+    goal_threshold=0.5,       # increased from 0.28
+    max_backtrack=0.3,        # increased from 0.15
+    max_iterations=80,        # increased from 45
 ):
     samples = np.asarray(samples, dtype=float)
     if len(samples) == 0:
@@ -130,7 +130,10 @@ def greedy_nn_path(
 
         candidate_idxs = np.asarray(candidate_idxs, dtype=int)
         candidate_pts = samples[candidate_idxs]
+
+        # --- mask is defined unconditionally ---
         mask = _segment_filter(candidate_pts, start, goal, corridor_radius, 0.05)
+
         goal_dir = goal - current
         goal_norm = np.linalg.norm(goal_dir)
         if goal_norm <= 1e-12:
@@ -138,6 +141,7 @@ def greedy_nn_path(
             return path
         goal_unit = goal_dir / goal_norm
 
+        # Apply used_indices filter
         if used_indices:
             unused_mask = ~np.isin(candidate_idxs, np.fromiter(used_indices, dtype=int))
             mask &= unused_mask
@@ -153,6 +157,13 @@ def greedy_nn_path(
 
         step_dist = np.linalg.norm(candidate_pts[valid_local] - current, axis=1)
         scores = step_dist + 0.1 * goal_dist[valid_local]
+
+        # --- Penalty for reusing already used samples ---
+        for i, local_idx in enumerate(valid_local):
+            sample_idx = int(candidate_idxs[local_idx])
+            if sample_idx in used_indices:
+                scores[i] += 0.3   # penalty factor
+
         winner_local = valid_local[int(np.argmin(scores))]
         sample_idx = int(candidate_idxs[winner_local])
         point = candidate_pts[winner_local]

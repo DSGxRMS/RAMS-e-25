@@ -11,6 +11,7 @@ from hypothesis.slam_core import (
     ROUTED_SAMPLES_PATH,
     SAMPLES_PATH,
     SIGNATURES_PATH,
+    SLAM_N_PARTICLES,
     atomic_write_text,
     atomic_write_npz,
     local_nn_edges,
@@ -19,8 +20,8 @@ from hypothesis.slam_core import (
     signature_key,
 )
 
-MAX_HYPOTHESES = 5
-MAX_ROUTES_PER_HYPOTHESIS = 16
+HYPOTHESIS_COUNT = SLAM_N_PARTICLES
+MAX_ROUTES_PER_HYPOTHESIS = 32
 VIEW_X_MIN = 0.2
 VIEW_X_MAX = 15.0
 VIEW_Y_MIN = -8.0
@@ -40,7 +41,10 @@ def load_hypotheses(frame):
         with np.load(HYPOTHESES_PATH, allow_pickle=False) as data:
             if int(data["frame"][0]) != frame:
                 return None
-            return data["particles"].copy()[:MAX_HYPOTHESES]
+            particles = data["particles"].copy()
+            if len(particles) != HYPOTHESIS_COUNT:
+                return None
+            return particles
     except (FileNotFoundError, OSError, ValueError, KeyError):
         return None
 
@@ -392,7 +396,13 @@ def main():
         if particles is None:
             particles = load_hypotheses(frame)
         if particles is not None:
-            particles = particles[:MAX_HYPOTHESES]
+            if len(particles) != HYPOTHESIS_COUNT:
+                print(
+                    f"connector_worker: expected {HYPOTHESIS_COUNT} "
+                    f"hypotheses, received {len(particles)}",
+                    flush=True,
+                )
+                particles = None
         graph_pose = data.get("state_pose")
         tracked_cones = data.get("tracked_cones", visible_array)
         shared_samples = data.get("all_samples", np.empty((0, 2)))

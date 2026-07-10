@@ -1,21 +1,32 @@
-from dataclasses import dataclass
+from __future__ import annotations
+import json
 import math
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from scipy.spatial import cKDTree
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
 import sensor_msgs_py.point_cloud2 as pc2  # Used for pc2.read_points
 from hypothesis.slam_core import (
     Hypothesis,
+    ICP_MAX_ASSOCIATION_DISTANCE,
+    ICP_MAX_ITERATIONS,
+    ICP_MIN_CORRESPONDENCES,
+    ICP_SUMMARY_PATH,
+    ICP_TOLERANCE,
     VehicleState,
     _odom_delta,
     append_replacement_log,
+    atomic_write_text,
+    icp_register_points,
     init_particles,
+    pose_matrix,
     propagate,
     stabilize_hypotheses,
+    transform_points,
     wrap_angle,
     write_hypotheses,
     write_raw_cones,
@@ -46,6 +57,15 @@ class SlamNode(Node):
         self.declare_parameter("publish_particles", True)
         self.declare_parameter("odom_topic", "/ground_truth/odom")
         self.declare_parameter("cones_topic", "/perception/cones")
+        self.declare_parameter("icp_enabled", True)
+        self.declare_parameter("icp_max_iterations", ICP_MAX_ITERATIONS)
+        self.declare_parameter("icp_tolerance", ICP_TOLERANCE)
+        self.declare_parameter(
+            "icp_max_association_distance",
+            ICP_MAX_ASSOCIATION_DISTANCE,
+        )
+        self.declare_parameter("icp_min_correspondences", ICP_MIN_CORRESPONDENCES)
+        self.declare_parameter("landmark_merge_radius", 0.45)
 
         self._n          = self.get_parameter("n_particles").value
         # self._prune_r    = self.get_parameter("prune_radius").value
@@ -57,6 +77,16 @@ class SlamNode(Node):
         self._pub_parts  = self.get_parameter("publish_particles").value
         self._odom_topic = self.get_parameter("odom_topic").value
         self._cones_topic = self.get_parameter("cones_topic").value
+        self._icp_enabled = self.get_parameter("icp_enabled").value
+        self._icp_max_iterations = self.get_parameter("icp_max_iterations").value
+        self._icp_tolerance = self.get_parameter("icp_tolerance").value
+        self._icp_max_association_distance = self.get_parameter(
+            "icp_max_association_distance"
+        ).value
+        self._icp_min_correspondences = self.get_parameter(
+            "icp_min_correspondences"
+        ).value
+        self._landmark_merge_radius = self.get_parameter("landmark_merge_radius").value
 
         # ── internal state ────────────────────────────────────────────────────
         self._hypotheses  = None
@@ -72,6 +102,8 @@ class SlamNode(Node):
         self._landmark_pos = np.empty((0, 2), dtype=float)
         self._global_poly = np.empty((0, 2), dtype=float)
         self._global_poly_tree = None
+        self._landmark_tree = None
+        self._icp_summary = []
         
 
         # ── QoS ───────────────────────────────────────────────────────────────
@@ -214,12 +246,203 @@ class SlamNode(Node):
             self._logged_first_cones = True
         self._pending_obs = cone_obs
 
+    def _rebuild_landmark_tree(self):
+        self._landmark_tree = (
+            cKDTree(self._landmark_pos)
+            if len(self._landmark_pos) > 0
+            else None
+        )
+
+    def _merge_landmarks(self, world_points: np.ndarray):
+        points = np.asarray(world_points, dtype=float).reshape(-1, 2)
+        if len(points) == 0:
+            return
+        if len(self._landmark_pos) == 0:
+            self._landmark_pos = points.copy()
+            self._rebuild_landmark_tree()
+            return
+
+        tree = self._landmark_tree
+        if tree is None:
+            tree = cKDTree(self._landmark_pos)
+        distances, indices = tree.query(
+            points,
+            k=1,
+            distance_upper_bound=self._landmark_merge_radius,
+        )
+        additions = []
+        for point, distance, index in zip(points, distances, indices):
+            if np.isfinite(distance) and index < len(self._landmark_pos):
+                self._landmark_pos[index] = 0.8 * self._landmark_pos[index] + 0.2 * point
+            else:
+                additions.append(point)
+        if additions:
+            self._landmark_pos = np.vstack([self._landmark_pos, additions])
+        self._rebuild_landmark_tree()
+
+    def _hypothesis_from_transform(
+        self,
+        rotation: np.ndarray,
+        translation: np.ndarray,
+        weight: float,
+    ) -> Hypothesis:
+        theta = math.atan2(float(rotation[1, 0]), float(rotation[0, 0]))
+        return Hypothesis(
+            x=float(translation[0]),
+            y=float(translation[1]),
+            theta=wrap_angle(theta),
+            weight=float(weight),
+        )
+
+    def _record_icp_summary(self, frame: int, summaries: list[dict]):
+        self._icp_summary = summaries
+        serializable = {
+            "frame": int(frame),
+            "landmarks": int(len(self._landmark_pos)),
+            "hypotheses": summaries,
+        }
+        atomic_write_text(ICP_SUMMARY_PATH, json.dumps(serializable, indent=2))
+
+    def _best_icp_index(self) -> int:
+        finite = [
+            item
+            for item in self._icp_summary
+            if np.isfinite(item.get("rmse", math.inf))
+        ]
+        if not finite:
+            return 0
+        best = min(
+            finite,
+            key=lambda item: (
+                -float(item.get("fitness", 0.0)),
+                float(item.get("rmse", math.inf)),
+            ),
+        )
+        return int(best["index"])
+
     def _fuse_and_publish(self, cone_obs: np.ndarray, stamp):
-        if self._prev_odom is None:
+        if self._prev_odom is None or self._hypotheses is None:
             return
         write_raw_cones(self._prev_odom.frame, cone_obs)
-        self.get_logger().debug(
-            f"Published {len(cone_obs)} cones for frame {self._prev_odom.frame}"
+
+        if not self._icp_enabled:
+            self.get_logger().debug(
+                f"Published {len(cone_obs)} cones for frame {self._prev_odom.frame}"
+            )
+            return
+
+        if len(self._landmark_pos) == 0:
+            rotation, translation = pose_matrix(
+                self._prev_odom.car_x,
+                self._prev_odom.car_y,
+                self._prev_odom.heading,
+            )
+            self._merge_landmarks(transform_points(cone_obs, rotation, translation))
+            summaries = []
+            for index, hypothesis in enumerate(self._hypotheses):
+                h_rotation, h_translation = pose_matrix(
+                    hypothesis.x,
+                    hypothesis.y,
+                    hypothesis.theta,
+                )
+                summaries.append(
+                    {
+                        "index": index,
+                        "R": h_rotation.tolist(),
+                        "T": h_translation.tolist(),
+                        "rmse": None,
+                        "fitness": 0.0,
+                        "iterations": 0,
+                        "matches": 0,
+                        "converged": False,
+                    }
+                )
+            self._record_icp_summary(self._prev_odom.frame, summaries)
+            self.get_logger().info(
+                f"[ICP] Initialized landmark target map with "
+                f"{len(self._landmark_pos)} cones"
+            )
+            write_hypotheses(self._prev_odom.frame, self._hypotheses)
+            return
+
+        refined = []
+        summaries = []
+        for index, hypothesis in enumerate(self._hypotheses):
+            rotation, translation = pose_matrix(
+                hypothesis.x,
+                hypothesis.y,
+                hypothesis.theta,
+            )
+            result = icp_register_points(
+                cone_obs,
+                self._landmark_pos,
+                rotation,
+                translation,
+                hypothesis_index=index,
+                max_iterations=self._icp_max_iterations,
+                tolerance=self._icp_tolerance,
+                max_association_distance=self._icp_max_association_distance,
+                min_correspondences=self._icp_min_correspondences,
+                logger=self.get_logger().info,
+            )
+            rmse = float(result["rmse"])
+            fitness = float(result["fitness"])
+            if np.isfinite(rmse):
+                score = fitness * math.exp(-rmse / max(float(self._sigma), 1e-6))
+                weight = max(score, 1e-6)
+                refined.append(
+                    self._hypothesis_from_transform(
+                        result["rotation"],
+                        result["translation"],
+                        weight,
+                    )
+                )
+            else:
+                refined.append(hypothesis)
+                weight = float(hypothesis.weight)
+
+            summaries.append(
+                {
+                    "index": index,
+                    "R": result["rotation"].tolist(),
+                    "T": result["translation"].tolist(),
+                    "rmse": rmse if np.isfinite(rmse) else None,
+                    "fitness": fitness,
+                    "iterations": int(result["iterations"]),
+                    "matches": int(result["matches"]),
+                    "converged": bool(result["converged"]),
+                    "weight": weight,
+                }
+            )
+
+        self._hypotheses = refined
+        self._icp_summary = summaries
+        best_index = self._best_icp_index()
+        best = self._hypotheses[best_index]
+        best_rotation, best_translation = pose_matrix(best.x, best.y, best.theta)
+        self._merge_landmarks(transform_points(cone_obs, best_rotation, best_translation))
+        self._record_icp_summary(self._prev_odom.frame, summaries)
+        write_hypotheses(self._prev_odom.frame, self._hypotheses)
+        write_state(
+            VehicleState(
+                frame=self._prev_odom.frame,
+                car_x=best.x,
+                car_y=best.y,
+                heading=best.theta,
+            )
+        )
+        self._publish_pose(
+            VehicleState(
+                frame=self._prev_odom.frame,
+                car_x=best.x,
+                car_y=best.y,
+                heading=best.theta,
+            ),
+            stamp,
+        )
+        self.get_logger().info(
+            f"[ICP] Frame {self._prev_odom.frame} | best=H{best_index + 1} "
+            f"| map_landmarks={len(self._landmark_pos)}"
         )
 
     def _publish_pose(self, state: VehicleState, stamp):
@@ -256,12 +479,48 @@ class SlamNode(Node):
             f"cone_publishers_info={cone_publishers_info}"
         )
 
+    def print_icp_summary(self):
+        print("\n========== Final ICP Hypothesis Summary ==========", flush=True)
+        if not self._icp_summary:
+            print("No ICP registrations were completed.", flush=True)
+            print("==================================================\n", flush=True)
+            return
+
+        print(
+            f"Frame: {self._prev_odom.frame if self._prev_odom else 'unknown'} | "
+            f"Landmarks: {len(self._landmark_pos)}",
+            flush=True,
+        )
+        for item in sorted(self._icp_summary, key=lambda entry: entry["index"]):
+            rmse = item["rmse"]
+            rmse_text = "n/a" if rmse is None else f"{rmse:.6f}"
+            rotation = np.asarray(item["R"], dtype=float)
+            translation = np.asarray(item["T"], dtype=float)
+            print(
+                f"\nHypothesis {item['index'] + 1} | "
+                f"converged={item['converged']} | "
+                f"iterations={item['iterations']} | "
+                f"matches={item['matches']} | "
+                f"rmse={rmse_text} | fitness={item['fitness']:.3f}",
+                flush=True,
+            )
+            print("R =", flush=True)
+            print(np.array2string(rotation, precision=6, suppress_small=True), flush=True)
+            print("T =", flush=True)
+            print(np.array2string(translation, precision=6, suppress_small=True), flush=True)
+        print("==================================================\n", flush=True)
+
 def main(args=None):
     rclpy.init(args=args)
     node = SlamNode()   # Or BridgeNode, depending on what you named your class
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.print_icp_summary()
+        node.destroy_node()
+        rclpy.shutdown()
 
 if __name__ == '__main__':
     main()

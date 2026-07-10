@@ -2,9 +2,8 @@ from launch import LaunchDescription
 from launch.actions import ExecuteProcess
 from launch_ros.actions import Node
 
-
 PACKAGE_NAME = "hypothesis"
-
+ESEKF_PACKAGE_NAME = "hypothesis" # Change this if your esekf node lives in a different package
 
 def package_process(executable: str) -> ExecuteProcess:
     return ExecuteProcess(
@@ -12,7 +11,6 @@ def package_process(executable: str) -> ExecuteProcess:
         output="screen",
         name=executable,
     )
-
 
 def generate_launch_description():
     hypothesis_node = Node(
@@ -32,8 +30,23 @@ def generate_launch_description():
         }],
     )
 
+    # Add the new ESEKF Node configuration
+    esekf_node = Node(
+        package=ESEKF_PACKAGE_NAME,
+        executable="esekf_node",
+        name="esekf_node",
+        output="screen",
+        parameters=[{
+            "linear_noise": 0.02,     # Customize filter state process parameters here
+            "angular_noise": 0.01,
+            "obs_sigma": 0.0003,         # Match sensor covariance R variance entries
+            "odom_topic": "/ground_truth/odom",
+        }],
+    )
+
     return LaunchDescription([
         hypothesis_node,
+        esekf_node, # Fires up alongside your localization hypothesis pipeline
         package_process("sampler_worker"),
         package_process("connector_worker"),
         package_process("visualizer"),
