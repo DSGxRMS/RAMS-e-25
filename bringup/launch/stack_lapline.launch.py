@@ -62,7 +62,8 @@ def generate_launch_description():
                 "lapline.shadow_full_when_none": False,  # True: whole side when a side has no cone
                 "lapline.prefer_lapline": True,  # path follows the lapline where it has the higher weight (lap 2)
                 "lapline.anchor_car": True,      # False: path through the midpoints, not bent to the car
-                "lapline.memory_window": "all",  # walls from FOV + shadow + remembered cones ("prev": only 2 per wall)
+                "lapline.fov_only": True,        # remember / use only cones seen inside the FOV or shadow
+                "lapline.memory_window": "prev", # walls: FOV + shadow cones + 2 remembered per wall ("all": pp_tls window)
                 "lapline.overlap_m": 1.0,        # lapline: new point this close to a remembered one = same stretch
                 "lapline.replace_m": 1.0,        # lapline: lower-weight remembered point this close -> replaced
             }],

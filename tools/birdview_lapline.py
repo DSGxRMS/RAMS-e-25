@@ -12,6 +12,8 @@ rollouts, steering indicator, status panel), with the parts that differ in pp_la
     shadow           the 40 deg extension on a side with <= 1 cone: magenta sector(s)
     shadow cones     cones found in the shadow (treated as real): magenta rings
     remembered cones the 1-2 remembered cones added before the first visible cone of each wall: white x
+    planner memory   white dot on every cone the planner has remembered (only cones that were inside
+                     its FOV / shadow); cones without a dot are in the SLAM map but not used
     walls            traced walls in the cone colour (as in birdview.py)
     predicted cones  magenta diamonds; virtual cones white circles (as in birdview.py)
     midpoints        coloured by weight: green 1.0 (real-real), yellow 0.8 (one predicted),
@@ -31,6 +33,7 @@ import sys
 import threading
 import time
 
+import numpy as np
 from matplotlib.patches import Wedge
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -61,6 +64,7 @@ class LaplineView(bv.BirdView):
         self.cl, = ax.plot([], [], "--", color="#3dff6e", lw=1.0, alpha=0.9, zorder=5, label="centreline this tick")
         self.prev, = ax.plot([], [], "x", color="#ffffff", ms=8, mew=2.0, zorder=7, label="remembered cones (walls)")
         self.shc, = ax.plot([], [], "o", ms=12, mfc="none", mec="#ff4dff", mew=1.6, zorder=7, label="shadow cones")
+        self.memc, = ax.plot([], [], ".", color="#ffffff", ms=4, zorder=6.5, label="cones the planner remembers (seen in FOV)")
         self.show_lap = True
         leg = ax.legend(loc="lower left", fontsize=7, facecolor="#262826", edgecolor="#555555", labelcolor="#dddddd")
         leg.set_zorder(20)
@@ -88,6 +92,9 @@ class LaplineView(bv.BirdView):
         self.cl.set_data(*xy("centreline"))
         self.prev.set_data(*xy("prev_cones"))
         self.shc.set_data(*xy("shadow_cones"))
+        mb, my = D.get("mem_blue"), D.get("mem_yellow")
+        mem = [a for a in (mb, my) if a is not None and len(a)]
+        self.memc.set_data(*(np.vstack(mem).T if mem else ([], [])))
         F = M.get("fov") if lap_on else None
         if F:
             o, a = F["origin"], F["axis"]

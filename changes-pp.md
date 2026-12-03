@@ -122,7 +122,22 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The six 4 December 2026 entries arrive in six commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The seven 4 December 2026 entries arrive in seven commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 4 Dec 2026 · `pp_lapline`: only cones seen inside the FOV are remembered and used
+
+**Why.** User: restrict the planner to the cones in its FOV; do not use the rest of the SLAM map.
+
+**What changed.**
+- New `fov_only` (default True): of each map message only the cones inside the FOV or its shadow extension are merged into the planner's memory; nothing else of the SLAM map is used. The FOV and shadow then select from this memory (so a cone seen in the FOV and dropped by perception a moment later is kept).
+- `memory_window` default back to "prev": the walls use the FOV and shadow cones plus the 2 remembered cones before the nearest visible one per wall (the original request). "all" stays as an option.
+- The FOV origin / axis is computed once per tick and used for both selections.
+- Bird view: the node publishes the remembered cones (`mem_blue`, `mem_yellow`); `birdview_lapline.py` puts a white dot on every cone the planner remembers, so cones in the SLAM map that the planner does not use are visible as cones without a dot.
+- Launch file: `fov_only` True, `memory_window` "prev".
+
+**Files.** [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py), [pp_lapline.py](src/pathplanning/pathplanning/pp_lapline.py), [stack_lapline.launch.py](bringup/launch/stack_lapline.launch.py), [birdview_lapline.py](tools/birdview_lapline.py).
+
+**Verification.** Replay of run `20261204-005207`: sideways path jumps p95 0.15 m (unchanged) but 34 jumps > 0.3 m (was 23 with the whole map and "all"); path offset from the track centre 3-10 m ahead lap 1 0.15 m, lap 2 0.18 m (was 0.18 / 0.24); mean path weight lap 2 0.99. Offline closed loop, 10 tracks: 5 clean + rand (was 6 + rand); its_a_mess now has 4 contacts on lap 2. Cost of the restriction, accepted by request; `fov_only` False with `memory_window` "all" gives the previous behaviour.
 
 ### 4 Dec 2026 · `pp_lapline`: lap 2 follows the higher-weight lapline
 

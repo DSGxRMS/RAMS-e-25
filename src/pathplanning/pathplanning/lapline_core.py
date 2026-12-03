@@ -13,9 +13,10 @@ Every tick (differences to pp_tls marked [new])
     `shadow_angle_deg` (40, at most) on that side; both sides when neither has a cone. Cones found
     there are shadow cones, treated as real. (`shadow_full_when_none` True: a side with no cone
     gets its whole side, up to `shadow_full_deg` 150 deg; off by default.)
- 3. MEMORY (pp_tls merge): every cone of the map message is remembered for the whole run and
-    the FOV / shadow select from this memory (the stack's SLAM map carries only the cones
-    perception sees at the moment). The walls use the cones in the FOV and the shadow plus the
+ 3. MEMORY (pp_tls merge): only the cones of the map message that lie inside the FOV or its
+    shadow extension are remembered ("marked", `fov_only`), for the whole run; the rest of the
+    SLAM map is ignored. The FOV / shadow then select from this memory (the stack's SLAM map
+    carries only the cones perception sees at the moment). The walls use the cones in the FOV and the shadow plus the
     remembered cones 4 m behind to 25 m ahead of the car (`memory_window` "all", pp_tls window);
     this includes the remembered cones before the nearest visible one that the curvature
     prediction needs. `memory_window` "prev" uses only the last `remember_prev` (2) of them per
@@ -85,8 +86,9 @@ class LaplineConfig(PCDConfig):
     shadow_full_deg: float = 150.0      # [deg] from the axis: the "whole side" (beside / behind the FOV origin)
     shadow_behind: float = 1.0          # [m] shadow cones must be ahead of this point behind the car
     # memory for the walls
-    memory_window: str = "all"         # "all": FOV + shadow cones + every remembered cone 4 m behind to 25 m
-                                       # ahead (pp_tls window); "prev": FOV + shadow + remember_prev per wall
+    fov_only: bool = True               # remember and use only cones that were inside the FOV / shadow
+    memory_window: str = "prev"        # "prev": FOV + shadow cones + remember_prev per wall; "all": every
+                                       # remembered cone 4 m behind to 25 m ahead (pp_tls window)
     remember_prev: int = 2
     # weights / samples
     user_weights: bool = True
@@ -156,10 +158,10 @@ class LaplinePlanner(PCDPlanner):
         ang = np.degrees(np.arctan2(rel @ _rot90(axis), rel @ axis))
         return (np.linalg.norm(rel, axis=1) <= self.cfg.fov_radius) & (ang >= lo) & (ang <= hi)
 
-    def _select(self, blue, yellow, car, cdir):
+    def _select(self, blue, yellow, car, cdir, record=True):
         """nominal FOV + shadow bands; returns the selected left / right cones and the shadow ones"""
         c = self.cfg
-        origin, axis, src = self._origin_axis(car, cdir)
+        origin, axis, src = self._axis_now                  # set once per tick in plan()
         half = c.fov_angle_deg / 2
         nb, ny = self._sector(blue, origin, axis, -half, half), self._sector(yellow, origin, axis, -half, half)
         bands = []
@@ -182,8 +184,9 @@ class LaplinePlanner(PCDPlanner):
             sy |= self._sector(yellow, origin, axis, lo, hi) & (fwd_y > -c.shadow_behind)
         sb &= ~nb
         sy &= ~ny
-        self.fov_state = dict(origin=origin, axis=axis, axis_src=src, n_left=int(nb.sum()), n_right=int(ny.sum()),
-                              bands=bands, n_shadow=int(sb.sum() + sy.sum()))
+        if record:
+            self.fov_state = dict(origin=origin, axis=axis, axis_src=src, n_left=int(nb.sum()), n_right=int(ny.sum()),
+                                  bands=bands, n_shadow=int(sb.sum() + sy.sum()))
         shadow = np.vstack([blue[sb], yellow[sy]])
         return blue[nb | sb], yellow[ny | sy], shadow
 
@@ -228,8 +231,16 @@ class LaplinePlanner(PCDPlanner):
         if self._last_car is not None:
             self.odo += float(np.linalg.norm(car - self._last_car))
         self._last_car = car.copy()
-        self._merge("blue", blue)
-        self._merge("yellow", yellow)
+        self._axis_now = self._origin_axis(car, cdir)
+        if c.fov_only:
+            # only cones inside the FOV (or its shadow extension) are remembered ("marked"); the
+            # rest of the SLAM map is ignored
+            inB, inY, _ = self._select(blue, yellow, car, cdir, record=False)
+            self._merge("blue", inB)
+            self._merge("yellow", inY)
+        else:
+            self._merge("blue", blue)
+            self._merge("yellow", yellow)
         # 1-2. FOV + shadow [new], on the remembered cones
         selB, selY, shadow = self._select(self.mem["blue"], self.mem["yellow"], car, cdir)
         if c.memory_window == "all":

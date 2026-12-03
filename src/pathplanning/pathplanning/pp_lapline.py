@@ -59,7 +59,7 @@ PARAMS = {
     "max_hop_m": "max_hop", "lapline": "lapline", "overlap_m": "overlap", "replace_m": "replace",
     "prune_clearance_m": "prune_clearance", "horizon_m": "horizon", "path_hop_m": "path_hop",
     "cone_clearance_m": "cone_clearance", "publish": "publish", "anchor_car": "anchor_car",
-    "prefer_lapline": "prefer_lapline",
+    "prefer_lapline": "prefer_lapline", "fov_only": "fov_only",
 }
 
 
@@ -256,6 +256,12 @@ class LaplineNode(Node):
             if v is not None and len(v):
                 m = mk(name, 10 + i, typ, 0.2, (0.9, 0.9, 0.9, 0.9))
                 pts(m, v)
+                arr.markers.append(m)
+        for i, name in enumerate(("blue", "yellow")):                 # cones the planner remembers (FOV only)
+            P = pl.mem[name]
+            if len(P):
+                m = mk("mem_" + name, 40 + i, Marker.POINTS, 0.15, (1.0, 1.0, 1.0, 1.0))
+                pts(m, P)
                 arr.markers.append(m)
         mw = d.get("weights")
         if mw is not None and len(mw) and d.get("mids") is not None:
