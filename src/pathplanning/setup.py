@@ -24,6 +24,7 @@ setup(
             'pp_tls = pathplanning.pp_tls:main',
             'pp_tels_new = pathplanning.pp_tels_new:main',
             'pp_skidpad_tels = pathplanning.pp_skidpad_tels:main',
+            'pp_lapline = pathplanning.pp_lapline:main',
             'pp_debug = pathplanning.pp_debug.skidpad_debug:main',
         ],
     },
