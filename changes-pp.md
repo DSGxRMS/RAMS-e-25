@@ -119,7 +119,17 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The four 3 December 2026 entries arrive in four commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The five 3 December 2026 entries arrive in five commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 3 Dec 2026 · Skidpad: stop point moved back to the middle of the stop area
+
+**Why.** Gazebo runs 3 Dec on `skidpad_p3` and `skidpad_p7` (`aac8fb9`): the car stopped 16.3 and 16.5 m after the crossing, inside the stop area (16–21 m) but only 0.3–0.5 m from its front edge; the target is 18.5 m. On 27 Nov the same setting stopped at 18.7–19.3 m; the controller now brakes earlier (controls commit `f927ef3`, corner braking + preview), so the car rolls ~2 m less after the path ends.
+
+**What changed.** `skidpad.overrun_m` 4.0 → 2.5 in `stack_skidpad.launch.py` (the published path now ends 2.5 m before the target instead of 4.0 m).
+
+**Files.** [stack_skidpad.launch.py](bringup/launch/stack_skidpad.launch.py).
+
+**Verification.** Expected stop ~18 m after the crossing (the stop moved 1:1 with this setting in the 27 Nov calibration). Same 3 Dec runs: 0 contacts, closest cone 1.00 / 1.04 m, timed laps 12.78 / 13.18 s and 12.77 / 13.17 s; on the circles the car drives R 9.0 / 9.2 m on a published 8.5 / 8.2 m (controller drift 0.5–1.0 m), ~4.2 m/s. Gazebo to confirm the stop.
 
 ### 3 Dec 2026 · Tool: perturbed skidpad moves cones on both circles
 
