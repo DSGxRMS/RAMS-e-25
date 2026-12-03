@@ -99,6 +99,9 @@ class LaplineConfig(PCDConfig):
     horizon: float = 20.0
     path_hop: float = 1.5
     cone_clearance: float = 0.5
+    anchor_car: bool = True             # True (pp_tls): the centreline starts at the car; False: it runs
+                                        # through the midpoints only, so a car that drifted off sees the
+                                        # centre again (the node still puts the car pose first)
 
 
 def _arc(p):
@@ -392,6 +395,19 @@ class LaplinePlanner(PCDPlanner):
         sw = np.r_[1.0, KW[idx]]
         ss = np.r_[False, KS[idx]]
         info = dict(chain=seq, n_chain=len(idx))
+        if not c.anchor_car and len(idx) >= 2:
+            # centreline through the midpoints only, extended back to the car's position along its
+            # first segment; samples behind the car dropped
+            m0, m1 = K[idx[0]], K[idx[1]]
+            u = _unit(m1 - m0)
+            back = m0 + min(0.0, float((car - m0) @ u)) * u        # point level with the car
+            seq2 = np.vstack([back, K[idx]]) if np.linalg.norm(back - m0) > 0.3 else K[idx]
+            sw2 = np.r_[KW[idx][0], KW[idx]] if len(seq2) > len(idx) else KW[idx]
+            ss2 = np.r_[KS[idx][0], KS[idx]] if len(seq2) > len(idx) else KS[idx]
+            path, pw, sh = self._fit(seq2, sw2, ss2, seq2[0])
+            ahead = (path - car) @ cdir > 0.5
+            if ahead.sum() >= 2:
+                return path[ahead], pw[ahead], sh[ahead], info
         path, pw, sh = self._fit(seq, sw, ss, car)
         return path, pw, sh, info
 
@@ -519,7 +535,7 @@ class LaplinePlanner(PCDPlanner):
         sw = np.r_[np.interp(_arc(cl)[::max(1, int(round(1.0 / c.sample_step)))], _arc(cl), cw), KW[idx]]
         n = int(np.searchsorted(_arc(seq), c.horizon, side="right"))
         seq, sw = seq[:max(n, 2)], sw[:max(n, 2)]
-        path, pw, _ = self._fit(seq, sw, np.zeros(len(seq), bool), car)
+        path, pw, _ = self._fit(seq, sw, np.zeros(len(seq), bool), seq[0])
         return path, pw
 
     @staticmethod

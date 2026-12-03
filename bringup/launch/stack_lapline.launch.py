@@ -60,6 +60,7 @@ def generate_launch_description():
                 "lapline.fov_angle_deg": 60.0,
                 "lapline.shadow": True,          # widen the FOV by 40 deg on a side with <= 1 cone
                 "lapline.shadow_full_when_none": False,  # True: whole side when a side has no cone
+                "lapline.anchor_car": True,      # False: path through the midpoints, not bent to the car
                 "lapline.memory_window": "all",  # walls from FOV + shadow + remembered cones ("prev": only 2 per wall)
                 "lapline.overlap_m": 1.0,        # lapline: new point this close to a remembered one = same stretch
                 "lapline.replace_m": 1.0,        # lapline: lower-weight remembered point this close -> replaced

@@ -122,7 +122,17 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The four 4 December 2026 entries arrive in four commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The five 4 December 2026 entries arrive in five commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 4 Dec 2026 · `pp_lapline`: option to start the path on the centreline (`anchor_car`)
+
+**Why.** Gazebo runs `20261204-000617` (Small Track) and `20261204-005207` (larger track, 29 contacts), both with the controller build that has corner braking + preview: every contact was a yellow cone. In both, the published path 5-8 m ahead was centred (mean offset 0.00 / +0.02 m towards yellow), but the car sat on average +0.66 / +0.41 m towards yellow (p90 +1.26 / +1.16 m), cross-track to the path mean -0.13 m (car right of its path). The path starts at the car, so near the car it follows the car's offset (+0.43 / +0.26 m at 1 m ahead) and pulls back only slowly. The 25 Nov Small Track runs (older controller build, `pp_tels_new`) had the car at -0.32 m (towards blue) without contacts. The bias comes from the car / controller; the planner can at most stop re-anchoring the path to it.
+
+**What changed.** New parameter `anchor_car` (default True = unchanged, as `pp_tls`). False: the centreline spline runs through the midpoints only (extended back level with the car along its first segment, samples behind the car dropped), so a car that drifted off the centre gets a path along the centre; the node still puts the car pose first. In the launch file, set to True.
+
+**Files.** [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py), [pp_lapline.py](src/pathplanning/pathplanning/pp_lapline.py), [stack_lapline.launch.py](bringup/launch/stack_lapline.launch.py).
+
+**Verification.** Offline closed loop (pure pursuit, with and without a 1.5° steering bias), small_track, boa_constrictor, fsd_1, peanut: clean either way; pure pursuit already returns to the path, so the offline model cannot show the MPPI offset or whether `anchor_car` False helps. To test in Gazebo, next to a `stack_tls.launch.py` run on the same controller build.
 
 ### 4 Dec 2026 · `pp_lapline`: shadow extension back to 40° at most
 

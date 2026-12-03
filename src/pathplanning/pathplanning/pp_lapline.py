@@ -58,7 +58,7 @@ PARAMS = {
     "sample_step_m": "sample_step", "wall_margin_m": "wall_margin", "min_car_dist_m": "min_car_dist",
     "max_hop_m": "max_hop", "lapline": "lapline", "overlap_m": "overlap", "replace_m": "replace",
     "prune_clearance_m": "prune_clearance", "horizon_m": "horizon", "path_hop_m": "path_hop",
-    "cone_clearance_m": "cone_clearance", "publish": "publish",
+    "cone_clearance_m": "cone_clearance", "publish": "publish", "anchor_car": "anchor_car",
 }
 
 
