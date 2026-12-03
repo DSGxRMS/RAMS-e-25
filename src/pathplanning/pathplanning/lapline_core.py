@@ -4,17 +4,23 @@ pp_shadow_only ideas (shadow FOV extension, remembered centreline = "lapline").
 Pure numpy / scipy, no ROS; the ROS node is pp_lapline.py.
 
 Every tick (differences to pp_tls marked [new])
- 1. FOV [new]: origin `fov_ahead` (3 m) in front of the car, radius `fov_radius` (11 m), angle
-    `fov_angle_deg` (60, as pp_tls). Axis tangent to the centreline: the direction of the last
-    published path (which comes from the lapline) at the FOV origin; the car heading until then.
- 2. SHADOW [new, pp_shadow_only rule]: a side with <= 1 cone in the FOV gets the FOV widened by
-    `shadow_angle_deg` (40) on that side (both sides when neither has a cone). Cones found there
-    are shadow cones, treated as real.
- 3. MEMORY (pp_tls merge): every cone seen is remembered for the whole run. The walls use the
-    cones in the FOV and the shadow, plus, per wall, the last `remember_prev` (2) remembered cones
-    before the nearest visible one, so the wall curvature can be extrapolated and the gap between
-    the car and the FOV (which starts 3 m ahead) is bridged (`memory_window` "all" = pp_tls: every
-    remembered cone 4 m behind to 25 m ahead).
+ 1. FOV [new] (on the cone memory, see 3): origin `fov_ahead` (3 m) in front of the car, radius
+    `fov_radius` (11 m), angle `fov_angle_deg` (60, as pp_tls). Axis tangent to the centreline:
+    the direction of the last published path (which comes from the lapline) at the FOV origin;
+    the car heading until then. Origin and axis are low-pass filtered in the car frame
+    (`axis_smoothing` 0.8), otherwise a path change swings the FOV and changes the path again.
+ 2. SHADOW [new, pp_shadow_only rule]: a side with 1 cone in the FOV gets the FOV widened by
+    `shadow_angle_deg` (40) on that side; a side with NO cone gets its whole side (up to
+    `shadow_full_deg` 150 deg from the axis, i.e. beside the car, not behind it); both sides when
+    neither has a cone. Cones found there are shadow cones, treated as real.
+ 3. MEMORY (pp_tls merge): every cone of the map message is remembered for the whole run and
+    the FOV / shadow select from this memory (the stack's SLAM map carries only the cones
+    perception sees at the moment). The walls use the cones in the FOV and the shadow plus the
+    remembered cones 4 m behind to 25 m ahead of the car (`memory_window` "all", pp_tls window);
+    this includes the remembered cones before the nearest visible one that the curvature
+    prediction needs. `memory_window` "prev" uses only the last `remember_prev` (2) of them per
+    wall, as first asked; in Gazebo run 20261204-000617 that made the path jump sideways twice as
+    often as pp_tls (p95 0.27 m vs 0.13 m per tick at the 4 m look-ahead point), with "all" 0.15 m.
  4. WALLS, WIDTH, PREDICTION, VIRTUAL CONES, DELAUNAY MIDPOINTS: pp_tls, unchanged.
  5. WEIGHTS [new]: midpoint real-real 1.0, real-predicted 0.8, predicted-predicted 0.8,
     real-virtual 0.6, predicted-virtual 0.6, virtual-virtual 0.3 (pp_tls had 1.0 / 0.6 / 0.3).
@@ -68,12 +74,17 @@ class LaplineConfig(PCDConfig):
     fov_radius: float = 11.0
     fov_angle_deg: float = 60.0
     tangent_from_lapline: bool = True
+    axis_smoothing: float = 0.8         # FOV origin / axis: keep this share of the last tick's (car frame)
     # shadow
     shadow: bool = True
     shadow_angle_deg: float = 40.0
     shadow_max_cones: int = 1
+    shadow_full_when_none: bool = True  # a side with NO cone in the FOV gets its whole side ("full when none")
+    shadow_full_deg: float = 150.0      # [deg] from the axis: the "whole side" (beside / behind the FOV origin)
+    shadow_behind: float = 1.0          # [m] shadow cones must be ahead of this point behind the car
     # memory for the walls
-    memory_window: str = "prev"        # "prev": FOV + shadow + remember_prev per wall; "all": pp_tls window
+    memory_window: str = "all"         # "all": FOV + shadow cones + every remembered cone 4 m behind to 25 m
+                                       # ahead (pp_tls window); "prev": FOV + shadow + remember_prev per wall
     remember_prev: int = 2
     # weights / samples
     user_weights: bool = True
@@ -105,6 +116,22 @@ class LaplinePlanner(PCDPlanner):
 
     # ------------------------------------------------------------------ FOV + shadow
     def _origin_axis(self, car, cdir):
+        """origin + axis, low-pass filtered in the car frame (`axis_smoothing`), so a change of the
+        path does not swing the FOV, which would change the cones and the path again"""
+        o, t, src = self._origin_axis_raw(car, cdir)
+        a = self.cfg.axis_smoothing
+        prev = getattr(self, "_axis_prev", None)
+        rel = np.array([(o - car) @ cdir, (o - car) @ _rot90(cdir)])
+        ang = math.atan2(t @ _rot90(cdir), t @ cdir)               # axis angle relative to the heading
+        if prev is not None and a > 0:
+            rel = prev[0] + (1 - a) * (rel - prev[0])
+            ang = prev[1] + (1 - a) * ((ang - prev[1] + math.pi) % (2 * math.pi) - math.pi)
+        self._axis_prev = (rel, ang)
+        o = car + rel[0] * cdir + rel[1] * _rot90(cdir)
+        t = math.cos(ang) * cdir + math.sin(ang) * _rot90(cdir)
+        return o, _unit(t), src
+
+    def _origin_axis_raw(self, car, cdir):
         c = self.cfg
         lp = self.last_path
         if c.tangent_from_lapline and lp is not None and len(lp) >= 3 and c.fov_ahead > 0:
@@ -133,16 +160,20 @@ class LaplinePlanner(PCDPlanner):
         if c.shadow:
             outer, m = half + c.shadow_angle_deg, c.shadow_max_cones
             l_, r_ = int(nb.sum()), int(ny.sum())           # first argument = left wall (pp_tls convention)
+            full = c.shadow_full_deg if c.shadow_full_when_none else outer
             if l_ == r_ == 0:
-                bands = [(-outer, -half), (half, outer)]
+                bands = [(-full, -half), (half, full)]
             elif l_ <= m and l_ < r_:
-                bands = [(half, outer)]
+                bands = [(half, full if l_ == 0 else outer)]
             elif r_ <= m and r_ < l_:
-                bands = [(-outer, -half)]
+                bands = [(-(full if r_ == 0 else outer), -half)]
         sb, sy = np.zeros(len(blue), bool), np.zeros(len(yellow), bool)
+        fwd_b = (blue - car) @ cdir if len(blue) else np.zeros(0)
+        fwd_y = (yellow - car) @ cdir if len(yellow) else np.zeros(0)
         for lo, hi in bands:
-            sb |= self._sector(blue, origin, axis, lo, hi)
-            sy |= self._sector(yellow, origin, axis, lo, hi)
+            # a full side reaches back past the FOV origin: keep it to cones ahead of the car's rear
+            sb |= self._sector(blue, origin, axis, lo, hi) & (fwd_b > -c.shadow_behind)
+            sy |= self._sector(yellow, origin, axis, lo, hi) & (fwd_y > -c.shadow_behind)
         sb &= ~nb
         sy &= ~ny
         self.fov_state = dict(origin=origin, axis=axis, axis_src=src, n_left=int(nb.sum()), n_right=int(ny.sum()),
@@ -186,14 +217,15 @@ class LaplinePlanner(PCDPlanner):
         yellow = np.asarray(yellow, float).reshape(-1, 2)
         car = np.asarray(car, float)
         cdir = _unit(np.asarray(cdir, float))
-        # 1-2. FOV + shadow [new]
-        selB, selY, shadow = self._select(blue, yellow, car, cdir)
-        # 3. memory (pp_tls)
+        # memory first (pp_tls merge): every cone of the map message is remembered; the SLAM map in
+        # the stack carries only what perception sees now, so the FOV works on the memory [new]
         if self._last_car is not None:
             self.odo += float(np.linalg.norm(car - self._last_car))
         self._last_car = car.copy()
-        self._merge("blue", selB)
-        self._merge("yellow", selY)
+        self._merge("blue", blue)
+        self._merge("yellow", yellow)
+        # 1-2. FOV + shadow [new], on the remembered cones
+        selB, selY, shadow = self._select(self.mem["blue"], self.mem["yellow"], car, cdir)
         if c.memory_window == "all":
             B = self._window(self.mem["blue"], car, cdir)
             Y = self._window(self.mem["yellow"], car, cdir)

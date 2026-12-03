@@ -18,7 +18,8 @@ FOV sector, walls, predicted / virtual cones, midpoints).
 
 Parameters (lapline.*), defaults in lapline_core.LaplineConfig:
     fov_ahead_m 3.0, fov_radius_m 11.0, fov_angle_deg 60.0, tangent_from_lapline True,
-    shadow True, shadow_angle_deg 40.0, shadow_max_cones 1, memory_window "prev", remember_prev 2,
+    axis_smoothing 0.8, shadow True, shadow_angle_deg 40.0, shadow_max_cones 1,
+    shadow_full_when_none True, shadow_full_deg 150.0, memory_window "all", remember_prev 2,
     color_mode "auto", measure_width True, track_width_m 3.0, user_weights True,
     lapline True, publish "extend", overlap_m 1.0, replace_m 1.0, prune_clearance_m 0.6,
     horizon_m 20.0, sample_step_m 0.2, smoothing 0.4, wall_margin_m 0.75, cone_clearance_m 0.5
@@ -48,7 +49,9 @@ from .lapline_core import LaplineConfig, LaplinePlanner
 # ROS parameter name -> LaplineConfig field
 PARAMS = {
     "fov_ahead_m": "fov_ahead", "fov_radius_m": "fov_radius", "fov_angle_deg": "fov_angle_deg",
-    "tangent_from_lapline": "tangent_from_lapline", "shadow": "shadow", "shadow_angle_deg": "shadow_angle_deg",
+    "tangent_from_lapline": "tangent_from_lapline", "axis_smoothing": "axis_smoothing",
+    "shadow": "shadow", "shadow_angle_deg": "shadow_angle_deg",
+    "shadow_full_when_none": "shadow_full_when_none", "shadow_full_deg": "shadow_full_deg",
     "shadow_max_cones": "shadow_max_cones", "memory_window": "memory_window", "remember_prev": "remember_prev",
     "measure_width": "measure_width", "track_width_m": "default_width", "use_prediction": "use_prediction",
     "use_completion": "use_completion", "user_weights": "user_weights", "smoothing": "smoothing",

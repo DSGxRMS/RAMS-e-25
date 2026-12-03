@@ -122,7 +122,25 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The two 4 December 2026 entries arrive in two commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The three 4 December 2026 entries arrive in three commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 4 Dec 2026 · `pp_lapline`: FOV on the cone memory, steadier path (first Gazebo run)
+
+**Why.** First Gazebo run of `c20f2ef` (Small Track, run `20261204-000617`): 19 cone contacts, all yellow, all on the outside of left bends (x 16-20 m, y -2..7 m; and further round the lap). Findings from the recorded data and a replay of it through the planner:
+- The SLAM map in the stack carries only the cones perception sees at the moment (0 blue cones in the message at frame 130). `pp_lapline` applied its FOV to that message, so the inner wall vanished in bends; the FOV and shadow must work on the planner's cone memory.
+- The published path was centred where the contacts happened (3-8 m ahead: 1.7-2.0 m from yellow, 1.9-2.2 m from blue), but the car sat 0.6-1.0 m from the yellow cones with the steering command at 0.33 rad (the controller's 20° cap) for ~3 s: the car could not follow the bend at that speed. Controller-side issue, same as the earlier hairpin notes.
+- The path moved sideways between ticks twice as often as `pp_tls` (look-ahead point at 4 m vs the previous path: p95 0.27 m, 19 moves > 0.3 m; `pp_tls` replay 0.13 m, 9). Causes, from replays: walls from only 2 remembered cones per wall (`remember_prev` alone: p95 0.84 m) and the FOV following the last path (feedback: path change -> FOV moves -> other cones -> path change).
+
+**What changed.**
+- Every cone of the map message goes into memory first; the FOV and the shadow select from the memory.
+- `memory_window` default "all": the walls use the FOV and shadow cones plus the remembered cones 4 m behind to 25 m ahead (pp_tls window), which contains the cones before the first visible one. "prev" (2 per wall, as first asked) stays as an option.
+- FOV origin and axis low-pass filtered in the car frame (`axis_smoothing` 0.8).
+- Shadow: a side with NO cone in the FOV gets its whole side (up to 150° from the axis, cones ahead of 1 m behind the car), "full when none"; a side with 1 cone still gets +40°.
+- New parameters in the node: `axis_smoothing`, `shadow_full_when_none`, `shadow_full_deg`; launch file sets `memory_window` "all".
+
+**Files.** [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py), [pp_lapline.py](src/pathplanning/pathplanning/pp_lapline.py), [stack_lapline.launch.py](bringup/launch/stack_lapline.launch.py).
+
+**Verification.** Replay of run `20261204-000617` (recorded map messages and poses): sideways move of the 4 m point p95 0.27 -> 0.15 m, moves > 0.3 m 19 -> 8 (`pp_tls` 0.13 m, 9); path beyond 2.5 m closer than 0.75 m to a cone in 12 of 497 frames (`pp_tls` 27 of 506). Offline closed loop, 10 tracks: 6 clean + rand clean (was 5 + rand with "prev"), path 22-28 m instead of 17-19 m; also with a map that carries only the cones in view (as in Gazebo). The contacts in this run came mostly from the car running wide at the steering cap, so a planner change alone may not remove them; Gazebo to confirm.
 
 ### 4 Dec 2026 · Tool: bird view for `pp_lapline`
 
