@@ -200,6 +200,13 @@ class LaplineNode(Node):
         s = String()
         info = self.planner.info()
         info["blue_left"] = self.blue_left
+        info["mode"] = "LAPLINE"
+        info["left"] = None if self.blue_left is None else ("BLUE" if self.blue_left else "YELLOW")
+        f = self.planner.fov_state
+        if f.get("origin") is not None:
+            info["fov"] = dict(origin=[float(v) for v in f["origin"]], axis=[float(v) for v in f["axis"]],
+                               radius=self.cfg.fov_radius, angle=self.cfg.fov_angle_deg,
+                               bands=[list(map(float, b)) for b in f.get("bands", [])])
         s.data = json.dumps(info)
         self.mode_pub.publish(s)
         if self.marker_pub is None:
@@ -220,29 +227,40 @@ class LaplineNode(Node):
         def pts(m, P):
             for x, y in np.asarray(P).reshape(-1, 2):
                 q = Point(); q.x, q.y = float(x), float(y); m.points.append(q)
-        # lapline by weight
-        for i, (wv, rgba) in enumerate(((1.0, (0.1, 0.9, 0.2, 0.9)), (0.8, (0.9, 0.8, 0.1, 0.9)),
-                                        (0.6, (1.0, 0.45, 0.0, 0.9)), (0.3, (0.9, 0.1, 0.1, 0.9)))):
-            m = mk("lapline", i, Marker.POINTS, 0.12, rgba)
-            pts(m, pl.lap[np.isclose(pl.lap_w, wv)])
-            arr.markers.append(m)
-        for i, (key, rgba) in enumerate((("left_pred", (0.6, 0.3, 1.0, 1.0)), ("right_pred", (0.6, 0.3, 1.0, 1.0)),
-                                         ("virt_blue", (0.7, 0.7, 0.7, 1.0)), ("virt_yellow", (0.7, 0.7, 0.7, 1.0)),
-                                         ("mids", (0.0, 0.9, 0.9, 1.0)))):
-            v = d.get(key)
+        # names as the bird view reads them (birdview.py / birdview_lapline.py key on the namespace)
+        for i, (name, wv) in enumerate((("lapline_10", 1.0), ("lapline_08", 0.8), ("lapline_06", 0.6), ("lapline_03", 0.3))):
+            P = pl.lap[np.isclose(pl.lap_w, wv)]
+            if len(P):
+                m = mk(name, i, Marker.POINTS, 0.12, (0.2, 0.9, 0.3, 0.9))
+                pts(m, P)
+                arr.markers.append(m)
+        for i, (name, key, typ) in enumerate((("left_wall", "left", Marker.LINE_STRIP), ("right_wall", "right", Marker.LINE_STRIP),
+                                              ("prev_cones", None, Marker.SPHERE_LIST), ("shadow_cones", "shadow_cones", Marker.SPHERE_LIST),
+                                              ("predicted", None, Marker.SPHERE_LIST), ("virtual", None, Marker.SPHERE_LIST),
+                                              ("midpoints", "mids", Marker.SPHERE_LIST), ("centreline", "centreline", Marker.LINE_STRIP))):
+            if name == "prev_cones":
+                v = np.vstack([np.asarray(d.get("left_prev", np.zeros((0, 2)))).reshape(-1, 2),
+                               np.asarray(d.get("right_prev", np.zeros((0, 2)))).reshape(-1, 2)])
+            elif name == "predicted":
+                v = np.vstack([np.asarray(d.get("left_pred", np.zeros((0, 2)))).reshape(-1, 2),
+                               np.asarray(d.get("right_pred", np.zeros((0, 2)))).reshape(-1, 2)])
+            elif name == "virtual":
+                v = np.vstack([np.asarray(d.get("virt_blue", np.zeros((0, 2)))).reshape(-1, 2),
+                               np.asarray(d.get("virt_yellow", np.zeros((0, 2)))).reshape(-1, 2)])
+            else:
+                v = d.get(key)
             if v is not None and len(v):
-                m = mk("corridor", i, Marker.SPHERE_LIST, 0.25, rgba)
+                m = mk(name, 10 + i, typ, 0.2, (0.9, 0.9, 0.9, 0.9))
                 pts(m, v)
                 arr.markers.append(m)
-        if d.get("origin") is not None and d.get("axis") is not None:
-            o, ax = np.array(d["origin"]), np.array(d["axis"])
-            c = self.cfg
-            m = mk("fov", 0, Marker.LINE_STRIP, 0.05, (1.0, 1.0, 1.0, 0.5))
-            a0 = math.atan2(ax[1], ax[0])
-            arc = [o] + [o + c.fov_radius * np.array([math.cos(a0 + math.radians(t)), math.sin(a0 + math.radians(t))])
-                         for t in np.linspace(-c.fov_angle_deg / 2, c.fov_angle_deg / 2, 13)] + [o]
-            pts(m, arc)
-            arr.markers.append(m)
+        mw = d.get("weights")
+        if mw is not None and len(mw) and d.get("mids") is not None:
+            for i, (name, wv) in enumerate((("mid_10", 1.0), ("mid_08", 0.8), ("mid_06", 0.6), ("mid_03", 0.3))):
+                P = np.asarray(d["mids"]).reshape(-1, 2)[np.isclose(mw, wv)]
+                if len(P):
+                    m = mk(name, 30 + i, Marker.SPHERE_LIST, 0.2, (0.0, 0.9, 0.9, 1.0))
+                    pts(m, P)
+                    arr.markers.append(m)
         self.marker_pub.publish(arr)
 
 

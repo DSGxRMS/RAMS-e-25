@@ -20,6 +20,7 @@ The team Delaunay planner connects blue and yellow cones it can currently see. I
 | [pp_skidpad_tels.py](src/pathplanning/pathplanning/pp_skidpad_tels.py) | Skidpad-only planner `pp_skidpad_tels`: fits the rule layout (two circles) to the cones and publishes the exact reference. Same topics as `pp_tls`. |
 | [stack_skidpad.launch.py](bringup/launch/stack_skidpad.launch.py) | `stack_tls.launch.py` with `pp_skidpad_tels` in place of `pp_tls`. |
 | [pp_lapline.py](src/pathplanning/pathplanning/pp_lapline.py), [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py), [pcd_base.py](src/pathplanning/pathplanning/pcd_base.py), [stack_lapline.launch.py](bringup/launch/stack_lapline.launch.py) | Merged planner `pp_lapline`: ROS node, planner (no ROS), the PCD planner of `pp_tls` copied unchanged as its base class, and the stack launch file. |
+| [birdview_lapline.py](tools/birdview_lapline.py) | Bird view for `pp_lapline`: the planner's real FOV (3 m ahead, along the centreline) and shadow sectors, shadow cones, remembered wall cones, midpoints and lapline coloured by weight, this tick's centreline, LAPLINE panel block. |
 | [make_skidpad_perturbed.py](tools/make_skidpad_perturbed.py) | Builds an EUFS track `skidpad_p<seed>`: the EUFS skidpad with a few cones moved by a Gaussian offset (optionally one whole circle shifted), to test the skidpad planner against an imperfect layout. |
 | [pp_node_skidpad.py](src/pathplanning/pathplanning/pp_node_skidpad.py) | Team planner. Not edited. Its NORMAL/FALLBACK/big-orange logic is copied into `pp_tls` and used as the fallback. |
 | [setup.py](src/pathplanning/setup.py) | Entry point `pp_tls = pathplanning.pp_tls:main`. |
@@ -121,7 +122,19 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The 4 December 2026 entry arrives in one commit on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The two 4 December 2026 entries arrive in two commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 4 Dec 2026 · Tool: bird view for `pp_lapline`
+
+**Why.** User request: a bird view that shows what `pp_lapline` changed. `birdview.py` draws a fixed FOV wedge (5 m behind the car, 30 m) and knows only the `pp_tls` debug data.
+
+**What changed.**
+- New `tools/birdview_lapline.py` (subclass of `birdview.py`, which is unchanged): the planner's real FOV from `/pp/mode` (origin 3 m ahead along the centreline, 11 m, 60°, white) and the shadow extension (magenta, dashed); shadow cones (magenta rings); the remembered cones added to each wall (white x); midpoints and the lapline coloured by weight (green 1.0, yellow 0.8, orange 0.6, red 0.3); this tick's centreline (green dashes); walls, predicted and virtual cones as in `birdview.py`. Panel: FOV axis source and cones per side, track width, shadow side and cones, safety check, lapline points by weight, points added / replaced, cones remembered. Key `l` hides the lapline.
+- `pp_lapline.py` debug output for it: `/pp/mode` gains `mode` LAPLINE, `left` BLUE/YELLOW and `fov` (origin, axis, radius, angle, bands); `/pp/debug_markers` uses one namespace per layer (`lapline_10/08/06/03`, `mid_10/08/06/03`, `left_wall`, `right_wall`, `prev_cones`, `shadow_cones`, `predicted`, `virtual`, `midpoints`, `centreline`), the names `birdview.py` already reads for walls / predicted / virtual cones.
+
+**Files.** [birdview_lapline.py](tools/birdview_lapline.py), [pp_lapline.py](src/pathplanning/pathplanning/pp_lapline.py), [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py) (shadow cones in the debug data).
+
+**Verification.** Rendered offline from the node's own `/pp/mode` and marker output (stub ROS, fsd_1 after 23 m and Small Track): all layers drawn, panel block in place above the steering dial. Not run against Gazebo yet.
 
 ### 4 Dec 2026 · New planner `pp_lapline`: pp_tls corridor + pp_shadow_only lapline
 

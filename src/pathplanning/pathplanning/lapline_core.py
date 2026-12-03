@@ -312,7 +312,7 @@ class LaplinePlanner(PCDPlanner):
                 cs = np.interp(a_new, a_old, cs.astype(float)) > 0.5
         self.debug = dict(left=Lw, right=Rw, left_pred=Lp, right_pred=Rp, left_prev=Lprev, right_prev=Rprev,
                           virt_blue=vB, virt_yellow=vY, mids=mids, weights=wts, width=w, mem_blue=B, mem_yellow=Y,
-                          centreline=cl, centre_w=cw, **info, **self.fov_state)
+                          centreline=cl, centre_w=cw, shadow_cones=shadow, **info, **self.fov_state)
         if not c.lapline:
             path = self._cut_at_walls(cl, car) if len(cl) >= 2 else np.zeros((0, 2))
             self.last_path = path if len(path) >= 2 else None
