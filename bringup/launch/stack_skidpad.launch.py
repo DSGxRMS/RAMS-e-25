@@ -60,6 +60,11 @@ def generate_launch_description():
                 "skidpad.stop_target_back_m": 2.5,  # stop this far before the stop-area end cones [m] (middle of 5 m)
                 "skidpad.stop_decel": 0.8,          # braking profile on the exit [m/s^2]
                 "skidpad.overrun_m": 4.0,           # car rolls this far past the path end [m]; raise if it stops late
+                "skidpad.learn": True,              # teach & repeat: lap 1 of each circle maps the real cones, lap 2 drives a line built from them
+                "skidpad.lap2_clearance_m": 1.0,    # learned line: inner cone centre -> car centre [m]
+                "skidpad.guard": True,              # push the path away from any mapped cone closer than guard_clearance
+                "skidpad.guard_clearance_m": 0.95,  # [m] cone centre -> path, all phases
+                "skidpad.guard_lap1_margin_m": 0.15,  # extra clearance on the untimed first laps [m]
             }],
         ),
 

@@ -72,6 +72,26 @@ How it works (every tick)
        (3.2 m) before the target, the distance the car then rolls (calibrated on the 27 Nov Gazebo
        run: the controller model reproduces its stop at 24.0 m within 0.3 m). /pp/mode reports stop_end_m, stop_target_m, stopped_at_m and
        stopped_in_area; phase becomes "stopped".
+    10. Teach & repeat (`skidpad.learn`, on): real cones are never exactly on the rule circles.
+       The first lap of each circle is untimed, so it is used to MAP: every cone is kept as the
+       running mean of all its observations. When the car enters lap 2 of a circle, the circle is
+       learned once from the mapped cones (>= 8 inner cones over >= 270 deg):
+         - robust circle fit (soft L1) of the inner and of the outer cones: the circle's real
+           centre and radius, so a circle laid out off the rule position is followed;
+         - the timed line r(theta) about the fitted inner centre = fitted inner radius +
+           `lap2_clearance_m` (1.0), bent outward around every inner cone that sits further in
+           (a parabolic shoulder, curvature `bulge_curv`), and capped `outer_clearance_m` inside
+           every outer cone. Drift compensation then works against this line.
+       /pp/mode "learned": fitted radii, centre shift, cones used, displaced cones, largest bulge.
+    11. Clearance guard (`skidpad.guard`, on, every phase): where any mapped cone is closer than
+       `guard_clearance_m` (0.95) to the published path, the points are pushed sideways away from
+       it, with a smooth shoulder of +-`guard_spread_m` (1.5 m). On the untimed first laps and the
+       entry the clearance is `guard_lap1_margin_m` (0.15) larger: time does not count there and
+       the cones are not confirmed yet. /pp/mode guard_max_m = largest push in the last path.
+       Offline test (EUFS skidpad, 6 random cones moved by N(0, 0.2^2) per axis, 20 seeds, pure
+       pursuit model): the published path keeps >= 0.95 m from every real cone; on the timed laps
+       the car's closest cone went from 0.61 m (4fecf87) to 0.87 m and the mean timed lap from
+       11.24 s to 11.08 s. tools/make_skidpad_perturbed.py builds such a track for Gazebo.
 """
 from __future__ import annotations
 
@@ -131,6 +151,21 @@ class SkidpadConfig:
     cone_aware: bool = True             # line radius from the mapped inner cones (real cones scatter +-0.12 m)
     drift_target_margin: float = 0.15   # [m] compensate towards line radius + this (the integral overshoots inward;
                                         # Gazebo 27 Nov: car at R 8.46 m touched an inner cone placed at R 7.49 m)
+    # teach & repeat: the untimed first lap of each circle maps the real cones, the timed second
+    # lap drives a line built from them (no assumption that the cones sit exactly on the rule circles)
+    learn: bool = True
+    learn_min_cones: int = 8            # inner cones needed on a circle to learn it
+    learn_min_arc_deg: float = 270.0    # and their angular coverage
+    lap2_clearance: float = 1.0         # [m] inner cone centre -> car centre on the learned line
+    outer_clearance: float = 1.0        # [m] outer cone centre -> car centre (limits outward bulges)
+    bulge_curv: float = 0.05            # [1/m] extra curvature allowed where the line bends around a displaced cone
+    displaced_tol: float = 0.12         # [m] a cone further than this from its fitted circle counts as displaced
+    # clearance guard on every published point (all phases): push the path away from any mapped cone
+    guard: bool = True
+    guard_clearance: float = 0.95       # [m] cone centre -> path, everywhere
+    guard_lap1_margin: float = 0.15     # [m] extra guard clearance on the untimed first laps (and the entry):
+                                        # time does not count there and the cones are not confirmed yet
+    guard_spread: float = 1.5           # [m] half-length of the smooth shoulder around a guard push
     horizon: float = 20.0
     step: float = 0.5
     merge_radius: float = 0.5
@@ -193,6 +228,10 @@ class SkidpadPlanner:
         self.speed = 0.0
         self._last = None                    # (x, y, t) for the speed estimate
         self._still = 0.0
+        self.mem_n = np.zeros(0)             # observations merged into each memory cone (running mean)
+        self.learned = [None, None]          # per circle: model built after its first lap (teach & repeat)
+        self.learn_tried = [False, False]
+        self.guard_max = 0.0                 # [m] largest push of the clearance guard in the last plan
         self.drift = [0.0, 0.0]              # [m] car's mean outward offset from the line, per circle (EMA)
         self.comp = [0.0, 0.0]               # [m] inward shift applied, per circle
 
@@ -289,7 +328,11 @@ class SkidpadPlanner:
                 d, i = cKDTree(self.mem).query(P)
                 hit = d < self.cfg.merge_radius
                 for j in np.unique(i[hit]):
-                    self.mem[j] = 0.8 * self.mem[j] + 0.2 * P[hit & (i == j)].mean(0)
+                    # running mean of every observation (capped, so a moved cone is followed slowly):
+                    # the map gets more precise each time the cone is seen, e.g. on the first lap
+                    obs = P[hit & (i == j)]
+                    self.mem_n[j] = min(self.mem_n[j] + len(obs), 200)
+                    self.mem[j] += (obs.mean(0) - self.mem[j]) * len(obs) / self.mem_n[j]
                     if kind in (2, 3):
                         self.mem_votes[j, kind - 2] += 1
                     elif kind == 1:
@@ -298,6 +341,7 @@ class SkidpadPlanner:
             if len(P):
                 self.mem = np.vstack([self.mem, P])
                 self.mem_kind = np.r_[self.mem_kind, np.full(len(P), kind)]
+                self.mem_n = np.r_[self.mem_n, np.ones(len(P))]
                 v = np.zeros((len(P), 2))
                 if kind in (2, 3):
                     v[:, kind - 2] = 1
@@ -587,6 +631,12 @@ class SkidpadPlanner:
         i = lo + int(np.argmin(np.linalg.norm(self.ref[lo:hi] - q, axis=1)))
         self.s = max(self.s, float(self.ref_s[i]))
         self.update_stop_end()
+        ph = self.phase(self.s)
+        if self.cfg.learn and ph.endswith(" 2"):
+            k = self._circle_of(ph)
+            if k is not None and not self.learn_tried[k]:
+                self.learn_tried[k] = True
+                self.learned[k] = self.learn_circle(k)
         s_end = min(self.s_stop(), self.ref_s[-1])
         if self.s >= self.phase_bounds[-1][0] - 2.0:             # exit: path length = braking profile
             s_end = min(s_end, self.s + self.brake_length())
@@ -596,9 +646,111 @@ class SkidpadPlanner:
         if len(u) == 0:
             return np.zeros((0, 2))
         Q = np.c_[np.interp(u, self.ref_s, self.ref[:, 0]), np.interp(u, self.ref_s, self.ref[:, 1])]
-        if self.cfg.drift_comp or self.cfg.cone_aware:
+        if self.cfg.drift_comp or self.cfg.cone_aware or self.cfg.learn:
             Q = self._compensate(q, u, Q)
+        if self.cfg.guard:
+            Q = self._guard(Q)
         return self.to_map(Q)
+
+    # ---------------------------------------------------------------- teach & repeat
+    @staticmethod
+    def _fit_circle(P, c0, r0):
+        """robust circle fit (centre, radius); soft-L1 so a few displaced cones do not pull it"""
+        def res(p):
+            return np.linalg.norm(P - p[:2], axis=1) - p[2]
+        sol = least_squares(res, np.r_[c0, r0], loss="soft_l1", f_scale=0.05)
+        return sol.x[:2], float(sol.x[2]), res(sol.x)
+
+    def learn_circle(self, k):
+        """After the first (untimed) lap of circle k: fit the inner and outer cones as they really are
+        (centre and radius of each boundary, not the rule values) and build the timed-lap line in
+        polar form about the fitted inner centre:
+          r(theta) = max(r_inner_fit + lap2_clearance,
+                         max over inner cones i of [r_i + lap2_clearance - a * (R * dtheta_i)^2])
+        i.e. the tight circle, bent outward around every inner cone that sits further out, with a
+        parabolic shoulder whose curvature is bulge_curv (a = bulge_curv / 2). Outer cones cap it
+        the same way (r <= r_j - outer_clearance + a * (...)^2); where both cannot hold the line
+        takes the middle. Returns None (keep the lap-1 line) if the circle is not mapped well."""
+        c = self.cfg
+        if self.pose is None or not len(self.mem):
+            return None
+        P = self.to_layout(self.mem[self.mem_kind != 1])
+        d = np.linalg.norm(P - self.centres[k], axis=1)
+        Pin = P[np.abs(d - c.inner_radius) < 0.6]
+        Pout = P[np.abs(d - c.outer_radius) < 0.6]
+        if len(Pin) < c.learn_min_cones:
+            return None
+        a_in = np.sort(np.degrees(np.arctan2(*(Pin - self.centres[k]).T[::-1])) % 360)
+        cover = 360.0 - np.max(np.diff(np.r_[a_in, a_in[0] + 360]))
+        if cover < c.learn_min_arc_deg:
+            return None
+        ci, ri, res_in = self._fit_circle(Pin, self.centres[k], c.inner_radius)
+        co, ro, res_out = (self._fit_circle(Pout, self.centres[k], c.outer_radius) if len(Pout) >= 6
+                           else (ci, c.outer_radius + (ri - c.inner_radius), np.zeros(0)))
+        th = np.linspace(-math.pi, math.pi, 721)[:-1]
+        R0 = ri + c.lap2_clearance
+        a = c.bulge_curv / 2.0
+        vin = Pin - ci
+        t_in, r_in = np.arctan2(vin[:, 1], vin[:, 0]), np.linalg.norm(vin, axis=1)
+        dth = np.abs((th[:, None] - t_in[None, :] + math.pi) % (2 * math.pi) - math.pi)
+        lo = np.maximum(R0, np.max(r_in[None, :] + c.lap2_clearance - a * (R0 * dth) ** 2, axis=1))
+        hi = np.full_like(th, np.inf)
+        if len(Pout):
+            vo = Pout - ci
+            t_o, r_o = np.arctan2(vo[:, 1], vo[:, 0]), np.linalg.norm(vo, axis=1)
+            dto = np.abs((th[:, None] - t_o[None, :] + math.pi) % (2 * math.pi) - math.pi)
+            hi = np.min(r_o[None, :] - c.outer_clearance + a * (R0 * dto) ** 2, axis=1)
+        r = np.where(lo <= hi, lo, 0.5 * (lo + hi))
+        n_disp_in = int(np.sum(np.abs(res_in) > c.displaced_tol))
+        n_disp_out = int(np.sum(np.abs(res_out) > c.displaced_tol)) if len(res_out) else 0
+        return dict(centre=ci, r_inner=ri, centre_out=co, r_outer=ro, theta=th, r=r,
+                    n_inner=int(len(Pin)), n_outer=int(len(Pout)), displaced=n_disp_in + n_disp_out,
+                    centre_shift=float(np.linalg.norm(ci - self.centres[k])),
+                    bulge_max=float(r.max() - R0), squeezed=int(np.sum(lo > hi)))
+
+    def _learned_radius(self, L, theta):
+        return float(np.interp((theta + math.pi) % (2 * math.pi) - math.pi, L["theta"], L["r"], period=2 * math.pi))
+
+    def _guard(self, Q):
+        """Clearance guard on the published points: where a mapped cone (any colour, any phase) is
+        closer than guard_clearance, move the points sideways (along the path normal) away from it,
+        spread smoothly over ~3 m so the path stays drivable. Catches single displaced cones that
+        the circle model does not, e.g. at the crossing, in the entry and the exit lane."""
+        c = self.cfg
+        self.guard_max = 0.0
+        if len(Q) < 3 or not len(self.mem):
+            return Q
+        ph = self.phase(self.s) if self.s is not None else "entry"
+        gc = c.guard_clearance + (c.guard_lap1_margin if (ph == "entry" or ph.endswith(" 1")) else 0.0)
+        C = self.to_layout(self.mem)
+        tree = cKDTree(C)
+        out = Q.copy()
+        for _ in range(2):
+            T = np.gradient(out, axis=0)
+            T /= np.maximum(np.linalg.norm(T, axis=1)[:, None], 1e-9)
+            N = np.c_[-T[:, 1], T[:, 0]]
+            e = np.zeros(len(out))
+            for j, idx in enumerate(tree.query_ball_point(out, gc)):
+                for i in idx:
+                    v = out[j] - C[i]
+                    dist = float(np.linalg.norm(v))
+                    side = float(v @ N[j])
+                    if dist >= gc:
+                        continue
+                    lat_need = math.sqrt(max(gc ** 2 - float(v @ T[j]) ** 2, 0.0)) - abs(side)
+                    e[j] += math.copysign(max(lat_need, 0.0), side if abs(side) > 1e-3 else 1.0)
+            if not np.any(e):
+                break
+            n = max(int(round(c.guard_spread / c.step)), 1)      # +-guard_spread raised-cosine shoulder
+            ker = 0.5 * (1 + np.cos(np.linspace(-math.pi, math.pi, 2 * n + 1)))
+            pos = np.maximum.reduce([np.convolve(np.maximum(e, 0), ker / ker.max(), "same"), np.maximum(e, 0)])
+            neg = np.maximum.reduce([np.convolve(np.maximum(-e, 0), ker / ker.max(), "same"), np.maximum(-e, 0)])
+            pos = np.minimum(pos, np.max(np.maximum(e, 0)))
+            neg = np.minimum(neg, np.max(np.maximum(-e, 0)))
+            shift = pos - neg
+            out = out + shift[:, None] * N
+            self.guard_max = max(self.guard_max, float(np.max(np.abs(shift))))
+        return out
 
     def _circle_of(self, name):
         """index of the circle a phase name drives (0 = first, 1 = second), or None"""
@@ -645,8 +797,13 @@ class SkidpadPlanner:
             if self.comp[k] == 0.0 and self.comp[1 - k] > 0.0:
                 self.comp[k] = self.comp[1 - k]       # same controller, same drift: start from the other circle's shift
             if np.min(np.abs(crossings - self.s)) > 1.5 * c.blend_length:
-                v = q - self.centres[k]
-                R_here = self._line_radius(k, math.atan2(v[1], v[0]), R_line, *cones[k])
+                Lk = self.learned[k]
+                if Lk is not None:                     # timed lap: measure against the learned line
+                    v = q - Lk["centre"]
+                    R_here = self._learned_radius(Lk, math.atan2(v[1], v[0]))
+                else:
+                    v = q - self.centres[k]
+                    R_here = self._line_radius(k, math.atan2(v[1], v[0]), R_line, *cones[k])
                 err = float(np.linalg.norm(v) - R_here - c.drift_target_margin)   # + = car outside
                 if abs(err) < 2.0:
                     self.drift[k] += c.drift_gain * (err - self.drift[k])
@@ -662,10 +819,18 @@ class SkidpadPlanner:
             w = float(np.clip((np.min(np.abs(crossings - sj)) - 0.75 * c.blend_length) / (0.75 * c.blend_length), 0.0, 1.0))
             if w <= 0:
                 continue
+            comp = self.comp[kj] if c.drift_comp else 0.0
+            Lk = self.learned[kj]
+            if Lk is not None:
+                # timed lap: the line built from the cones mapped on the first lap, blended in from the template
+                v = Q[j] - Lk["centre"]
+                r = max(np.linalg.norm(v), 1e-9)
+                target = Lk["centre"] + v / r * (self._learned_radius(Lk, math.atan2(v[1], v[0])) - comp)
+                out[j] = Q[j] + w * (target - Q[j])
+                continue
             v = Q[j] - self.centres[kj]
             r = max(np.linalg.norm(v), 1e-9)
             R_here = self._line_radius(kj, math.atan2(v[1], v[0]), R_line, *cones[kj])
-            comp = self.comp[kj] if c.drift_comp else 0.0
             out[j] = self.centres[kj] + v / r * (r + w * ((R_here - R_line) - comp))
         return out
 
@@ -692,6 +857,11 @@ class SkidpadPlanner:
                     stop_target_m=round(self.stop_end - self.cfg.stop_target_back, 2),
                     speed_mps=round(float(self.speed), 2),
                     drift_m=[round(float(d), 3) for d in self.drift], comp_m=[round(float(v), 3) for v in self.comp],
+                    learned=[None if L is None else dict(r_inner=round(L["r_inner"], 3), r_outer=round(L["r_outer"], 3),
+                                                         centre_shift_m=round(L["centre_shift"], 3), cones=L["n_inner"] + L["n_outer"],
+                                                         displaced=L["displaced"], bulge_max_m=round(L["bulge_max"], 3))
+                             for L in self.learned],
+                    guard_max_m=round(self.guard_max, 3),
                     stopped_at_m=None if self.stopped_at is None else round(self.stopped_at, 2),
                     stopped_in_area=None if self.stopped_at is None else bool(
                         self.stop_end - self.cfg.stop_area_length <= self.stopped_at <= self.stop_end),
@@ -742,7 +912,12 @@ class SkidpadNode(Node):
                      ("overrun_m", d.overrun),
                      ("stop_area_length_m", d.stop_area_length), ("drift_comp", d.drift_comp),
                      ("drift_comp_max_m", d.drift_comp_max), ("min_plan_clearance_m", d.min_plan_clearance),
-                     ("cone_aware", d.cone_aware), ("exit_blend_shift_m", d.exit_blend_shift)):
+                     ("cone_aware", d.cone_aware), ("exit_blend_shift_m", d.exit_blend_shift),
+                     ("learn", d.learn), ("learn_min_cones", d.learn_min_cones),
+                     ("learn_min_arc_deg", d.learn_min_arc_deg), ("lap2_clearance_m", d.lap2_clearance),
+                     ("outer_clearance_m", d.outer_clearance), ("bulge_curv", d.bulge_curv),
+                     ("guard", d.guard), ("guard_clearance_m", d.guard_clearance),
+                     ("guard_lap1_margin_m", d.guard_lap1_margin), ("guard_spread_m", d.guard_spread)):
             dp("skidpad." + k, v)
         dp("skidpad.use_unknown", True)
         dp("debug.publish", True)
@@ -769,7 +944,13 @@ class SkidpadNode(Node):
             stop_area_length=float(g("skidpad.stop_area_length_m")),
             drift_comp=bool(g("skidpad.drift_comp")), drift_comp_max=float(g("skidpad.drift_comp_max_m")),
             min_plan_clearance=float(g("skidpad.min_plan_clearance_m")),
-            cone_aware=bool(g("skidpad.cone_aware")), exit_blend_shift=float(g("skidpad.exit_blend_shift_m")))
+            cone_aware=bool(g("skidpad.cone_aware")), exit_blend_shift=float(g("skidpad.exit_blend_shift_m")),
+            learn=bool(g("skidpad.learn")), learn_min_cones=int(g("skidpad.learn_min_cones")),
+            learn_min_arc_deg=float(g("skidpad.learn_min_arc_deg")),
+            lap2_clearance=float(g("skidpad.lap2_clearance_m")), outer_clearance=float(g("skidpad.outer_clearance_m")),
+            bulge_curv=float(g("skidpad.bulge_curv")), guard=bool(g("skidpad.guard")),
+            guard_clearance=float(g("skidpad.guard_clearance_m")),
+            guard_lap1_margin=float(g("skidpad.guard_lap1_margin_m")), guard_spread=float(g("skidpad.guard_spread_m")))
         self.use_unknown = bool(g("skidpad.use_unknown"))
         self.planner = SkidpadPlanner(self.cfg)
         qos = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=int(g("qos.depth")),
