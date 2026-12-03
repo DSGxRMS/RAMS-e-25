@@ -9,10 +9,10 @@ Every tick (differences to pp_tls marked [new])
     the direction of the last published path (which comes from the lapline) at the FOV origin;
     the car heading until then. Origin and axis are low-pass filtered in the car frame
     (`axis_smoothing` 0.8), otherwise a path change swings the FOV and changes the path again.
- 2. SHADOW [new, pp_shadow_only rule]: a side with 1 cone in the FOV gets the FOV widened by
-    `shadow_angle_deg` (40) on that side; a side with NO cone gets its whole side (up to
-    `shadow_full_deg` 150 deg from the axis, i.e. beside the car, not behind it); both sides when
-    neither has a cone. Cones found there are shadow cones, treated as real.
+ 2. SHADOW [new, pp_shadow_only rule]: a side with <= 1 cone in the FOV gets the FOV widened by
+    `shadow_angle_deg` (40, at most) on that side; both sides when neither has a cone. Cones found
+    there are shadow cones, treated as real. (`shadow_full_when_none` True: a side with no cone
+    gets its whole side, up to `shadow_full_deg` 150 deg; off by default.)
  3. MEMORY (pp_tls merge): every cone of the map message is remembered for the whole run and
     the FOV / shadow select from this memory (the stack's SLAM map carries only the cones
     perception sees at the moment). The walls use the cones in the FOV and the shadow plus the
@@ -79,7 +79,7 @@ class LaplineConfig(PCDConfig):
     shadow: bool = True
     shadow_angle_deg: float = 40.0
     shadow_max_cones: int = 1
-    shadow_full_when_none: bool = True  # a side with NO cone in the FOV gets its whole side ("full when none")
+    shadow_full_when_none: bool = False # True: a side with NO cone gets its whole side (default: +40 deg max)
     shadow_full_deg: float = 150.0      # [deg] from the axis: the "whole side" (beside / behind the FOV origin)
     shadow_behind: float = 1.0          # [m] shadow cones must be ahead of this point behind the car
     # memory for the walls

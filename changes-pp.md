@@ -122,7 +122,17 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The three 4 December 2026 entries arrive in three commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The four 4 December 2026 entries arrive in four commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 4 Dec 2026 · `pp_lapline`: shadow extension back to 40° at most
+
+**Why.** User, from the bird view of the next Gazebo run: the shadow sector reached almost 180° on one side; it should be at most 40°. The whole-side extension of `0716e29` was my reading of "full when none".
+
+**What changed.** `shadow_full_when_none` default False: a side with <= 1 cone in the FOV gets +40° (both sides when neither has a cone), never more. The whole-side mode stays as an option. Launch file sets it explicitly.
+
+**Files.** [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py), [stack_lapline.launch.py](bringup/launch/stack_lapline.launch.py).
+
+**Verification.** Offline closed loop: small_track, boa_constrictor, fsd_1, fsd_3, peanut, its_a_mess all clean, same lap times as with the whole side; replay of run `20261204-000617`: path jumps unchanged (p95 0.15 m, 8 > 0.3 m).
 
 ### 4 Dec 2026 · `pp_lapline`: FOV on the cone memory, steadier path (first Gazebo run)
 
