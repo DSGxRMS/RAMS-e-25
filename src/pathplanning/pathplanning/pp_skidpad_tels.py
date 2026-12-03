@@ -663,10 +663,16 @@ class SkidpadPlanner:
         if len(u) == 0:
             return np.zeros((0, 2))
         Q = np.c_[np.interp(u, self.ref_s, self.ref[:, 0]), np.interp(u, self.ref_s, self.ref[:, 1])]
+        shift = None
         if self.cfg.drift_comp or self.cfg.cone_aware or self.cfg.learn:
             Q = self._compensate(q, u, Q)
+            shift = self.comp_shift
         if self.cfg.guard:
+            # the guard keeps the clearance of the LINE; the drift compensation is added afterwards on
+            # purpose (the car drives that much outside the published path), bounded by min_plan_clearance
             Q = self._guard(Q)
+        if shift is not None:
+            Q = Q + shift
         return self.to_map(Q)
 
     # ---------------------------------------------------------------- teach & repeat
@@ -762,32 +768,39 @@ class SkidpadPlanner:
         C = self.to_layout(self.mem[ok])
         tree = cKDTree(C)
         out = Q.copy()
+        T = np.gradient(Q, axis=0)                      # directions of the unguarded line, kept for both
+        T /= np.maximum(np.linalg.norm(T, axis=1)[:, None], 1e-9)   # passes (no feedback from its own pushes)
+        N = np.c_[-T[:, 1], T[:, 0]]
+        n = max(int(round(c.guard_spread / c.step)), 1)          # +-guard_spread raised-cosine shoulder
+        ker = 0.5 * (1 + np.cos(np.linspace(-math.pi, math.pi, 2 * n + 1)))
+        spread = lambda x: np.maximum(np.convolve(x, ker, "full")[n:n + len(x)], x)   # same length, also for short paths
+        total = np.zeros(len(out))
         for _ in range(2):
-            T = np.gradient(out, axis=0)
-            T /= np.maximum(np.linalg.norm(T, axis=1)[:, None], 1e-9)
-            N = np.c_[-T[:, 1], T[:, 0]]
-            e = np.zeros(len(out))
+            ep, en = np.zeros(len(out)), np.zeros(len(out))       # push to the left / right: the largest need
             for j, idx in enumerate(tree.query_ball_point(out, gc)):
                 for i in idx:
                     v = out[j] - C[i]
-                    dist = float(np.linalg.norm(v))
                     side = float(v @ N[j])
-                    if dist >= gc:
+                    need = math.sqrt(max(gc ** 2 - float(v @ T[j]) ** 2, 0.0)) - abs(side)
+                    if need <= 0.0:
                         continue
-                    lat_need = math.sqrt(max(gc ** 2 - float(v @ T[j]) ** 2, 0.0)) - abs(side)
-                    e[j] += math.copysign(max(lat_need, 0.0), side if abs(side) > 1e-3 else 1.0)
-            if not np.any(e):
+                    if side >= 0.0:
+                        ep[j] = max(ep[j], need)
+                    else:
+                        en[j] = max(en[j], need)
+            if not (ep.any() or en.any()):
                 break
-            n = max(int(round(c.guard_spread / c.step)), 1)      # +-guard_spread raised-cosine shoulder
-            ker = 0.5 * (1 + np.cos(np.linspace(-math.pi, math.pi, 2 * n + 1)))
-            spread = lambda x: np.convolve(x, ker, "full")[n:n + len(x)]     # same length as x, also for short paths
-            pos = np.maximum(spread(np.maximum(e, 0)), np.maximum(e, 0))
-            neg = np.maximum(spread(np.maximum(-e, 0)), np.maximum(-e, 0))
-            pos = np.minimum(pos, np.max(np.maximum(e, 0)))
-            neg = np.minimum(neg, np.max(np.maximum(-e, 0)))
-            shift = pos - neg
-            out = out + shift[:, None] * N
-            self.guard_max = max(self.guard_max, float(np.max(np.abs(shift))))
+            pos = np.minimum(spread(ep), ep.max()) if ep.any() else ep
+            neg = np.minimum(spread(en), en.max()) if en.any() else en
+            step = pos - neg                                      # cones on both sides: the pushes cancel
+            total = np.clip(total + step, -gc, gc)
+            out = Q + total[:, None] * N
+        self.guard_max = float(np.max(np.abs(total)))
+        d = np.diff(out, axis=0)
+        turn = np.abs((np.diff(np.arctan2(d[:, 1], d[:, 0])) + math.pi) % (2 * math.pi) - math.pi)
+        if len(turn) and np.degrees(turn.max()) > 30.0:   # never publish a kinked path: keep the line as it was
+            self.guard_max = -self.guard_max                # reported negative = guard result rejected
+            return Q
         return out
 
     def _circle_of(self, name):
@@ -849,6 +862,7 @@ class SkidpadPlanner:
                     # integral action: the shift grows while the car is still outside the line
                     self.comp[k] = float(np.clip(self.comp[k] + 0.02 * self.drift[k], 0.0, cap))
         out = Q.copy()
+        self.comp_shift = np.zeros_like(Q)        # the drift-compensation part, added after the guard
         for j, sj in enumerate(u):
             kj = self._circle_of(self.phase(sj))
             if kj is None:
@@ -863,13 +877,15 @@ class SkidpadPlanner:
                 # the line built from the mapped cones (timed lap: frozen from the first lap), blended in from the template
                 v = Q[j] - Lk["centre"]
                 r = max(np.linalg.norm(v), 1e-9)
-                target = Lk["centre"] + v / r * (self._learned_radius(Lk, math.atan2(v[1], v[0])) - comp)
+                target = Lk["centre"] + v / r * self._learned_radius(Lk, math.atan2(v[1], v[0]))
                 out[j] = Q[j] + w * (target - Q[j])
+                self.comp_shift[j] = -w * comp * v / r
                 continue
             v = Q[j] - self.centres[kj]
             r = max(np.linalg.norm(v), 1e-9)
             R_here = self._line_radius(kj, math.atan2(v[1], v[0]), R_line, *cones[kj])
-            out[j] = self.centres[kj] + v / r * (r + w * ((R_here - R_line) - comp))
+            out[j] = self.centres[kj] + v / r * (r + w * (R_here - R_line))
+            self.comp_shift[j] = -w * comp * v / r
         return out
 
     def info(self):

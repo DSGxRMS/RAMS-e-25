@@ -119,7 +119,20 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The two 3 December 2026 entries arrive in two commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The three 3 December 2026 entries arrive in three commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 3 Dec 2026 · Skidpad: guard cannot zig-zag the path any more; it no longer fights the drift compensation
+
+**Why.** Gazebo run `20261203-121930` (b715edb, `skidpad_p3`): on the first right lap the published path turned into a zig-zag (recorded path 41 points but 45–70 m long instead of 20 m, radius jumping between 8.6 and 12.7 m), the car left the circle and the run was stopped. Cause: the drift compensation moves the published circle up to 0.7 m inward on purpose (the car drives that far outside it), the guard saw the inner cones closer than its 1.1 m first-lap clearance and pushed back; its second pass took the directions from its own pushed path and summed the pushes of several cones, so the pushes fed back on themselves.
+
+**What changed.**
+- Order: line (learned / mapped / rule) → guard → drift compensation added on top. The guard keeps the clearance of the line; the compensation stays bounded by `min_plan_clearance_m` as before.
+- Guard pushes along the directions of the unguarded line (fixed for both passes), takes the largest need per side instead of the sum, cancels opposite pushes, and the total push is capped at the clearance.
+- If a guarded path would still turn by more than 30° between two segments, the unguarded line is published instead (`guard_max_m` reported negative).
+
+**Files.** [pp_skidpad_tels.py](src/pathplanning/pathplanning/pp_skidpad_tels.py).
+
+**Verification.** Replay of the recorded run (its cones and odometry fed to the planner, 4 ticks per recorded frame): b715edb pushes 0.80 m from the first right lap on; this change 0.10 m (the first-lap margin only), path length 18–20 m throughout. Offline closed loop unchanged: displaced cones worst 0.87 m / 11.09 s timed, shifted circle 0.86 m / 11.17 s, heavy noise 0.87 m / 11.21 s. With a controller model that drives outside the line (steering gain 0.8, drift compensation active): closest 0.89 m, no timed-lap contact. Gazebo to confirm.
 
 ### 3 Dec 2026 · Skidpad: line from the mapped cones already on the first lap; false cones ignored; guard fix
 
