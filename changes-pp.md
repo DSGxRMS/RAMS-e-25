@@ -119,7 +119,31 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The 3 December 2026 entry arrives in one commit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The two 3 December 2026 entries arrive in two commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 3 Dec 2026 · Skidpad: line from the mapped cones already on the first lap; false cones ignored; guard fix
+
+**Why.** First Gazebo test of `220a4eb` on `skidpad_p3`: the path zig-zagged in the entry lane. `/pp/mode` showed 377 cones in memory with the car still at the start (the track has 82): the SLAM map carries ~300 false or doubled cones, and the clearance guard pushed the path away from them (`guard_max_m` 1.3). User's aim, in his words: the algorithm must work on any skidpad with slight deviations (cones a little inside the track, a narrower track in places), handle them already on the first circle, save the path on the second and plan the speed run from it.
+
+**What changed.**
+- First lap of each circle: the line is rebuilt every 5 ticks from the cones mapped so far (same polar construction as the timed-lap line: bent outward around inner cones that sit further in, capped 1.0 m inside outer cones that sit further in, the middle where both cannot hold). Until the circle is seen over 270° its base circle is the rule circle of the fitted layout, then the robust fit of the mapped cones. Timed lap: built once from everything mapped on lap 1 and kept (falls back to the lap-1 line if the circle is not mapped well enough).
+- New `skidpad.confirm_obs` (3): only cones seen at least 3 times are used, in the layout fit, the line, the guard, learning and the stop-row detection.
+- Guard: only confirmed cones within `guard_boundary_tol_m` (0.6) of a boundary of the fitted layout push the path.
+- Guard crash fixed: with a path shorter than its smoothing kernel (the exit) and a cone close to it, `np.convolve(..., "same")` returned the kernel length and the planner raised ValueError.
+
+**Files.** [pp_skidpad_tels.py](src/pathplanning/pathplanning/pp_skidpad_tels.py).
+
+**Verification.** Offline closed loop, EUFS skidpad, 6 cones moved by N(0, 0.2²); "noise" = every observation jittered and false cones added at random in the view (heavy: 0.1 m and 10 false cones per second, ~590 cones in memory, comparable to the Gazebo map):
+
+| Map | 4fecf87: worst / median closest cone on timed laps, timed lap | This change |
+| --- | --- | --- |
+| displaced cones (20 seeds) | 0.61 / 1.01 m, 11.24 s | 0.87 / 0.99 m, 11.09 s |
+| + right circle 0.3 m off (12) | 0.62 / 0.93 m, 11.29 s, contacts in 12/12 | 0.86 / 0.95 m, 11.17 s |
+| + light noise (0.05 m, 2 false cones/s) (12) | 0.82 m, 11.52 s | 0.87 / 0.97 m, 11.12 s |
+| + heavy noise (12) | 0.01 / 0.11 m, 12.79 s, contacts in 12/12 | 0.87 / 0.97 m, 11.22 s |
+| + heavy noise + shifted circle (8) | 0.05 / 0.11 m, 12.75 s | 0.87 / 0.94 m, 11.18 s |
+
+Closest pass over the whole run 0.85 m (car centre to cone centre; the model's pure pursuit cuts 0.1–0.2 m inside the path at the crossing). Gazebo to confirm.
 
 ### 3 Dec 2026 · Skidpad: teach & repeat (map the cones on the untimed lap, drive a learned line on the timed lap) and a clearance guard
 
