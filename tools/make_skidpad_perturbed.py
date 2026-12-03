@@ -9,7 +9,7 @@ make_skidpad_perturbed.py  -  the EUFS skidpad with a few cones out of place (to
 
 Real skidpads are never laid out perfectly. This copies the installed EUFS skidpad (launch, world,
 model, csv) to a new track `skidpad_p<seed>` (or --name) and moves `--n` randomly chosen blue/yellow
-cones by a Gaussian offset N(0, sigma^2) in x and in y (clipped to --max-move). Everything else stays
+cones (half on each circle, inner or outer boundary) by a Gaussian offset N(0, sigma^2) in x and in y (clipped to --max-move). Everything else stays
 as in EUFS: car start, orange cones, the big orange cones. The seed makes it repeatable.
   --shift D   also moves every cone of one circle (--shift-side right|left) by D m, i.e. a circle
               laid out a bit off the rule position (tests the planner's circle fit)
@@ -90,14 +90,20 @@ def main():
                 c[1] += a.shift
                 c[2] += a.shift
         moved.append(f"whole {a.shift_side} circle shifted by ({a.shift:+.2f}, {a.shift:+.2f}) m")
-    pool = [i for i, c in enumerate(cones) if c[0] in ("blue", "yellow")]
-    for i in rng.choice(pool, min(a.n, len(pool)), replace=False):
+    # the moved cones are split between the two circles (right / left of the entry line), so both
+    # circles get some; within a circle any blue or yellow cone (inner or outer boundary) can move
+    pool_r = [i for i, c in enumerate(cones) if c[0] in ("blue", "yellow") and lat(c) < 0]
+    pool_l = [i for i, c in enumerate(cones) if c[0] in ("blue", "yellow") and lat(c) >= 0]
+    n_r = (a.n + 1) // 2
+    pick = list(rng.choice(pool_r, min(n_r, len(pool_r)), replace=False)) + \
+        list(rng.choice(pool_l, min(a.n - n_r, len(pool_l)), replace=False))
+    for i in pick:
         d = rng.normal(0.0, a.sigma, 2)
         nd = float(np.hypot(*d))
         if nd > a.max_move:
             d *= a.max_move / nd
         c = cones[i]
-        moved.append(f"{c[0]:<6} cone at ({c[1]:7.3f}, {c[2]:7.3f}) moved by ({d[0]:+.3f}, {d[1]:+.3f}) = {np.hypot(*d):.2f} m")
+        moved.append(f"{'right' if lat(c) < 0 else 'left ':<5} circle {c[0]:<6} cone at ({c[1]:7.3f}, {c[2]:7.3f}) moved by ({d[0]:+.3f}, {d[1]:+.3f}) = {np.hypot(*d):.2f} m")
         c[1] += float(d[0])
         c[2] += float(d[1])
 

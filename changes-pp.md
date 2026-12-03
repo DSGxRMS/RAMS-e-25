@@ -119,7 +119,17 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The three 3 December 2026 entries arrive in three commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The four 3 December 2026 entries arrive in four commits on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 3 Dec 2026 · Tool: perturbed skidpad moves cones on both circles
+
+**Why.** User: the test track should have only a few cones moved, on both sides. With a random pick from all cones the moved ones could all land on one circle.
+
+**What changed.** `tools/make_skidpad_perturbed.py` splits the `--n` moved cones between the two circles (half each, inner or outer boundary) and prints which circle each one is on. The whole-circle shift stays off unless `--shift` is given.
+
+**Files.** [make_skidpad_perturbed.py](tools/make_skidpad_perturbed.py).
+
+**Verification.** `--seed 7 --n 6 --sigma 0.2`: 3 cones moved on the right circle, 3 on the left (0.07–0.30 m), XML of world and model parses. Gazebo result of `aac8fb9` on `skidpad_p3` (6 cones moved, no circle shift): 0 contacts, closest cone 1.00 m, timed laps 12.78 / 13.18 s (try 1: 13.48 / 13.57 s), stop 16.3 m after the crossing (stop area 16–21 m).
 
 ### 3 Dec 2026 · Skidpad: guard cannot zig-zag the path any more; it no longer fights the drift compensation
 
