@@ -33,7 +33,9 @@ Every tick (differences to pp_tls marked [new])
     weight. Samples further away are added. Shadow samples the same. Remembered points closer
     than `prune_clearance` to a mapped cone are deleted. Kept for the whole run (lap 2 starts
     with the lapline of lap 1).
- 8. PATH [new]: this frame's centreline, continued beyond its end along the lapline up to
+ 8. PATH [new]: this frame's centreline, where the lapline has a higher weight within `replace`
+    (lap 2: real-real points of lap 1 against virtual / predicted points now) the lapline instead
+    (`prefer_lapline`), continued beyond its end along the lapline up to
     `horizon` (20 m) (pp_shadow_only: the remembered path is used beyond what is seen); with no
     centreline, the lapline ahead of the car. Same weighted spline; pp_tls cut at real cones /
     walls (`cone_clearance`). `publish` "lapline" = the lapline ahead of the car only (worse in
@@ -91,6 +93,7 @@ class LaplineConfig(PCDConfig):
     sample_step: float = 0.2
     # lapline
     lapline: bool = True                # False: publish this frame's centreline (pp_tls behaviour)
+    prefer_lapline: bool = True         # published path takes the lapline where it has the higher weight
     publish: str = "extend"             # "extend": this frame's centreline, continued along the lapline
                                         # beyond its end; "lapline": the lapline ahead of the car
     overlap: float = 1.0
@@ -512,6 +515,29 @@ class LaplinePlanner(PCDPlanner):
         path, pw, _ = self._fit(seq, sw, np.zeros(len(seq), bool), car)
         return path, pw
 
+    def _prefer_lapline(self, cl, cw, car):
+        """Where the lapline has a HIGHER weight than this frame's centreline within `replace`
+        (e.g. lap 2: real-real points of lap 1 against virtual or predicted points now), the
+        published path follows the lapline there; one smoothing spline through the result."""
+        c = self.cfg
+        d, j = cKDTree(self.lap).query(cl)
+        a = _arc(cl)
+        better = (d <= c.replace) & (self.lap_w[j] > cw + 1e-9) & (a > 1.0)
+        self.debug["from_lapline"] = int(better.sum())
+        if not better.any():
+            return cl, cw
+        pts, wts = cl.copy(), cw.copy()
+        pts[better], wts[better] = self.lap[j[better]], self.lap_w[j[better]]
+        step = max(1, int(round(1.0 / c.sample_step)))          # knots every ~1 m
+        idx = np.unique(np.r_[np.arange(0, len(pts), step), len(pts) - 1])
+        seq, sw = pts[idx], wts[idx]
+        keep = np.r_[True, np.linalg.norm(np.diff(seq, axis=0), axis=1) > 0.3]
+        seq, sw = seq[keep], sw[keep]
+        if len(seq) < 3:
+            return cl, cw
+        path, pw, _ = self._fit(seq, sw, np.zeros(len(seq), bool), cl[0])
+        return path, pw
+
     def _extend_with_lapline(self, cl, cw, car, cdir):
         """this frame's centreline; where it ends before `horizon`, continue along the lapline
         (remembered points ahead of its end, ordered from the end; pp_shadow_only: the remembered
@@ -519,6 +545,8 @@ class LaplinePlanner(PCDPlanner):
         c = self.cfg
         if len(cl) < 2:
             return self._path_from_lapline(car, cdir)
+        if c.prefer_lapline and len(self.lap) >= 2:
+            cl, cw = self._prefer_lapline(cl, cw, car)
         L = _arc(cl)[-1]
         if L >= c.horizon or len(self.lap) < 2:
             return cl, cw

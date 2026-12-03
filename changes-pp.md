@@ -122,7 +122,17 @@ rams_abh && python3 tools/birdview.py                                # viewer
 
 ## Implemented changes
 
-The five 4 December 2026 entries arrive in five commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+The six 4 December 2026 entries arrive in six commits on top of the five 3 December 2026 commits, which sit on top of `4fecf87`. The skidpad entries dated 27 November 2026 arrive in one commit, the first after `c253aba`. All entries below them, down to `2efe7c6`, arrive in `c253aba`, the first commit after `6c9b47a` (26 November 2026). They are kept as separate entries because each solved a different problem.
+
+### 4 Dec 2026 · `pp_lapline`: lap 2 follows the higher-weight lapline
+
+**Why.** User, from the bird view of run `20261204-005207`, lap 2: one wall was connected through ~5 remembered yellow cones outside the FOV while the blue side had virtual ("ghost") cones. The planner can only remember cones the SLAM map has published; where perception never saw a wall on lap 1 the corridor completion puts virtual cones there again on lap 2, and the published path was this frame's centreline (with the 0.6 weight of virtual midpoints) even where the lapline of lap 1 had weight 1.0 points. The lapline was only used beyond the end of the centreline.
+
+**What changed.** `prefer_lapline` (default True): where the lapline has a higher weight than this frame's centreline within `replace_m` (more than 1 m ahead of the car), the published path takes the lapline points there, then one weighted smoothing spline (knots every ~1 m) through the result, then the extension along the lapline as before. `/pp/mode`-side debug value `from_lapline` = samples taken from the lapline.
+
+**Files.** [lapline_core.py](src/pathplanning/pathplanning/lapline_core.py), [pp_lapline.py](src/pathplanning/pathplanning/pp_lapline.py), [stack_lapline.launch.py](bringup/launch/stack_lapline.launch.py).
+
+**Verification.** Replay of run `20261204-005207` (lap 2 from frame 945): mean weight of the published path on lap 2 0.877 -> 0.994 (lap 1 unchanged 0.92); path offset from the track centre 3-10 m ahead 0.20 -> 0.24 m on lap 2; sideways path jumps unchanged (p95 0.15 m). Offline closed loop: the same 6 tracks clean as before (+ rand), comp_2021 still failing.
 
 ### 4 Dec 2026 · `pp_lapline`: option to start the path on the centreline (`anchor_car`)
 
