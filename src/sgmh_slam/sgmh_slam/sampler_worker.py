@@ -13,7 +13,7 @@ import rclpy
 from std_msgs.msg import Int32
 import numpy as np
 
-from slam.slam_core import (
+from sgmh_slam.slam_core import (
     SAMPLES_PATH,
     VehicleState,
     build_base_block,
@@ -178,7 +178,9 @@ def main():
     # Initialize a lightweight ROS node purely for triggering the SLAM node
     rclpy.init()
     node = rclpy.create_node("sampler_worker_trigger")
-    trigger_pub = node.create_publisher(Int32, "/slam/constellations_ready", 10)
+    # NOT /slam/constellations_ready: that topic means "routes for frame N are written" and is published
+    # only by connector_worker. Firing it from here made the SLAM node run ICP on the previous frame's routes.
+    trigger_pub = node.create_publisher(Int32, "/slam/samples_ready", 10)
 
     base_block = build_base_block()
     last_frame = -1
@@ -199,7 +201,10 @@ def main():
         if hypothesis_frame != state.frame or hypotheses is None:
             time.sleep(0.01)
             continue
-        _, raw_cones = read_raw_cones()
+        raw_frame, raw_cones = read_raw_cones()
+        if raw_frame != state.frame:      # cones must belong to the same frame as pose + hypotheses
+            time.sleep(0.01)
+            continue
         if raw_cones is None or len(raw_cones) == 0:
             time.sleep(0.02)
             continue

@@ -5,8 +5,8 @@ import numpy as np
 from scipy.spatial import cKDTree
 import rclpy
 from std_msgs.msg import Int32
-from slam.connector_algorithms import greedy_nn_path
-from slam.slam_core import (
+from sgmh_slam.connector_algorithms import greedy_nn_path
+from sgmh_slam.slam_core import (
     HYPOTHESES_PATH,
     ROUTES_PATH,
     ROUTED_SAMPLES_PATH,
@@ -17,6 +17,7 @@ from slam.slam_core import (
     path_to_json_path,
     read_json,
     signature_key,
+    write_figure,
 )
 
 MAX_HYPOTHESES = 5
@@ -406,6 +407,116 @@ def save_signatures(signatures):
     atomic_write_text(SIGNATURES_PATH, json.dumps(signatures))
 
 
+def build_constellations(data, learned_edges):
+    """Main-graph routes + one constellation per hypothesis for one sampled frame."""
+    frame = int(data["frame"][0])
+    visible_array = data["visible_cones"]
+    particles = data.get("hypotheses")
+    if particles is None:
+        particles = load_hypotheses(frame)
+    if particles is not None:
+        particles = particles[:MAX_HYPOTHESES]
+    graph_pose = data.get("state_pose")
+    tracked_cones = data.get("tracked_cones", visible_array)
+    shared_samples = data.get("all_samples", np.empty((0, 2)))
+    sample_tree = cKDTree(shared_samples) if len(shared_samples) else None
+
+    if sample_tree is not None:
+        main_start = _now()
+        output_routes, candidate_edges = sample_based_routes(
+            visible_array,
+            learned_edges,
+            shared_samples,
+            sample_tree,
+        )
+        main_done = _now()
+    else:
+        output_routes, candidate_edges = [], []
+        main_start = main_done = _now()
+
+    hypothesis_outputs = []
+    hypothesis_candidate_count = 0
+    hypothesis_start = _now()
+    if particles is not None and graph_pose is not None and sample_tree is not None:
+        for index, particle in enumerate(particles):
+            hypothesis_cones = cones_for_hypothesis(
+                tracked_cones,
+                graph_pose,
+                particle,
+            )
+            # The cones were moved into this hypothesis' frame, so the sample cloud the routes are
+            # threaded through must be moved with them (it is built in the graph frame). Without
+            # this, route interiors and cone endpoints disagree by the hypothesis offset.
+            hyp_samples = world_to_local(local_to_world(shared_samples, graph_pose), particle)
+            hypothesis_routes, new_edges = sample_based_routes(
+                hypothesis_cones,
+                learned_edges,
+                hyp_samples,
+                cKDTree(hyp_samples),
+            )
+            hypothesis_candidate_count += len(new_edges)
+            hypothesis_outputs.append(
+                {
+                    "index": index,
+                    "pose": [float(particle[0]), float(particle[1]), float(particle[2])],
+                    "cones": hypothesis_cones.tolist(),
+                    "routes": hypothesis_routes,
+                }
+            )
+    hypothesis_done = _now()
+    return {
+        "frame": frame,
+        "visible_array": visible_array,
+        "particles": particles,
+        "graph_pose": graph_pose,
+        "shared_samples": shared_samples,
+        "output_routes": output_routes,
+        "candidate_edges": candidate_edges,
+        "hypothesis_outputs": hypothesis_outputs,
+        "hypothesis_candidate_count": hypothesis_candidate_count,
+        "timing": (main_start, main_done, hypothesis_start, hypothesis_done),
+    }
+
+
+def write_frame_outputs(out):
+    """Per-frame snapshot (kept) + routes.json / routed_samples.npz (overwritten, used by the visualizer)."""
+    frame = out["frame"]
+    particles = out["particles"]
+    graph_pose = out["graph_pose"]
+    routed_hypotheses = (
+        np.asarray(particles, dtype=float).reshape(-1, 4)
+        if particles is not None
+        else np.empty((0, 4), dtype=float)
+    )
+    # Immutable per-frame snapshot: main-graph cones + routes and every hypothesis' constellation.
+    # The SLAM node builds its constellation figures from this file, keyed by frame number.
+    if graph_pose is not None:
+        write_figure(
+            frame,
+            {
+                "frame": frame,
+                "graph_pose": [float(graph_pose[0]), float(graph_pose[1]), float(graph_pose[2])],
+                "cones": np.asarray(out["visible_array"], dtype=float).reshape(-1, 3).tolist(),
+                "routes": out["output_routes"],
+                "hypotheses": out["hypothesis_outputs"],
+            },
+        )
+    atomic_write_npz(
+        ROUTED_SAMPLES_PATH,
+        frame=np.array([frame]),
+        all_samples=out["shared_samples"],
+        visible_cones=out["visible_array"],
+        hypotheses=routed_hypotheses,
+    )
+    atomic_write_text(
+        ROUTES_PATH,
+        json.dumps(
+            {"frame": frame, "routes": out["output_routes"], "hypotheses": out["hypothesis_outputs"]},
+            separators=(",", ":"),
+        ),
+    )
+
+
 def main(args=None):
     # Initialize a lightweight ROS node purely for triggering the SLAM node
     rclpy.init(args=args)
@@ -431,85 +542,17 @@ def main(args=None):
             time.sleep(0.02)
             continue
 
-        visible_array = data["visible_cones"]
-        particles = data.get("hypotheses")
-        if particles is None:
-            particles = load_hypotheses(frame)
-        if particles is not None:
-            particles = particles[:MAX_HYPOTHESES]
-        graph_pose = data.get("state_pose")
-        tracked_cones = data.get("tracked_cones", visible_array)
-        shared_samples = data.get("all_samples", np.empty((0, 2)))
-        sample_tree = cKDTree(shared_samples) if len(shared_samples) else None
-        
-        if sample_tree is not None:
-            main_start = _now()
-            output_routes, candidate_edges = sample_based_routes(
-                visible_array,
-                learned_edges,
-                shared_samples,
-                sample_tree,
-            )
-            main_done = _now()
-        else:
-            output_routes, candidate_edges = [], []
-            main_start = main_done = _now()
-
-        hypothesis_outputs = []
-        hypothesis_candidate_count = 0
-        hypothesis_start = _now()
-        if particles is not None and graph_pose is not None and sample_tree is not None:
-            for index, particle in enumerate(particles):
-                hypothesis_cones = cones_for_hypothesis(
-                    tracked_cones,
-                    graph_pose,
-                    particle,
-                )
-                hypothesis_routes, new_edges = sample_based_routes(
-                    hypothesis_cones,
-                    learned_edges,
-                    shared_samples,
-                    sample_tree,
-                )
-                hypothesis_candidate_count += len(new_edges)
-                hypothesis_outputs.append(
-                    {
-                        "index": index,
-                        "cones": hypothesis_cones.tolist(),
-                        "routes": hypothesis_routes,
-                    }
-                )
-        hypothesis_done = _now()
+        out = build_constellations(data, learned_edges)
+        output_routes, candidate_edges = out["output_routes"], out["candidate_edges"]
+        hypothesis_outputs = out["hypothesis_outputs"]
+        main_start, main_done, hypothesis_start, hypothesis_done = out["timing"]
 
         save_constellation_memory(signatures, learned_edges)
-        if candidate_edges or hypothesis_candidate_count:
+        if candidate_edges or out["hypothesis_candidate_count"]:
             save_signatures(signatures)
             
-        routed_hypotheses = (
-            np.asarray(particles, dtype=float).reshape(-1, 4)
-            if particles is not None
-            else np.empty((0, 4), dtype=float)
-        )
-        
         write_start = _now()
-        atomic_write_npz(
-            ROUTED_SAMPLES_PATH,
-            frame=np.array([frame]),
-            all_samples=shared_samples,
-            visible_cones=visible_array,
-            hypotheses=routed_hypotheses,
-        )
-        atomic_write_text(
-            ROUTES_PATH,
-            json.dumps(
-                {
-                    "frame": frame,
-                    "routes": output_routes,
-                    "hypotheses": hypothesis_outputs,
-                },
-                separators=(",", ":"),
-            ),
-        )
+        write_frame_outputs(out)
         route_rewrite_count += 1
         write_done = _now()
         last_frame = frame

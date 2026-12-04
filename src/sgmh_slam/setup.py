@@ -1,7 +1,7 @@
 from setuptools import setup
 import os
 from glob import glob
-package_name = 'slam'
+package_name = 'sgmh_slam'
 
 setup(
     name=package_name,
@@ -22,12 +22,12 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'hypothesis_node = slam.hypothesis_node:main',
-            'sampler_worker = slam.sampler_worker:main',
-            'connector_worker = slam.connector_worker:main',
-            'visualizer = slam.visualizer:main',
-            'esekf_node = slam.esekf_node:main',
-            'slam_tracker = slam.slam_tracker:main'
+            'hypothesis_node = sgmh_slam.hypothesis_node:main',
+            'sampler_worker = sgmh_slam.sampler_worker:main',
+            'connector_worker = sgmh_slam.connector_worker:main',
+            'visualizer = sgmh_slam.visualizer:main',
+            'esekf_node = sgmh_slam.esekf_node:main',
+            'slam_tracker = sgmh_slam.slam_tracker:main'
         ],
     },
 )

@@ -25,6 +25,8 @@ SAMPLES_PATH = RUNTIME_DIR / "samples.npz"
 ROUTED_SAMPLES_PATH = RUNTIME_DIR / "routed_samples.npz"
 ROUTES_PATH = RUNTIME_DIR / "routes.json"
 SIGNATURES_PATH = RUNTIME_DIR / "signatures.json"
+FIGURES_DIR = RUNTIME_DIR / "figures"          # one immutable snapshot per frame (never overwritten)
+FIGURE_KEEP_FRAMES = 60
 ICP_SUMMARY_PATH = RUNTIME_DIR / "icp_summary.json"
 DATA_ASSOCIATIONS_PATH = RUNTIME_DIR / "associations.json"
 PF_STATE_PATH = RUNTIME_DIR / "pf_state.json"
@@ -305,6 +307,31 @@ def read_routed_constellations(frame: int) -> dict[int, dict]:
             continue
         output[index] = item
     return output
+
+
+def figure_path(frame: int) -> Path:
+    return FIGURES_DIR / f"figure_{int(frame):08d}.json"
+
+
+def write_figure(frame: int, payload: dict, keep: int = FIGURE_KEEP_FRAMES) -> None:
+    """Per-frame constellation snapshot (main graph + every hypothesis). Unlike routes.json it is keyed
+    by frame and never overwritten, so a slow reader still gets exactly the frame it asks for."""
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(figure_path(frame), json.dumps(payload, separators=(",", ":")))
+    cutoff = int(frame) - int(keep)
+    for old in FIGURES_DIR.glob("figure_*.json"):
+        try:
+            if int(old.stem.split("_")[1]) < cutoff:
+                old.unlink()
+        except (ValueError, OSError):
+            continue
+
+
+def read_figure(frame: int) -> Optional[dict]:
+    data = read_json(figure_path(frame), None)
+    if not data or int(data.get("frame", -1)) != int(frame):
+        return None
+    return data
 
 
 def _local_to_world_pose(points: np.ndarray, pose: Iterable[float]) -> np.ndarray:

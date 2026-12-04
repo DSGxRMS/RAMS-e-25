@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial import cKDTree
 
-from hypothesis.slam_core import CONE_FIELD_DENSE_RADIUS
+from sgmh_slam.slam_core import CONE_FIELD_DENSE_RADIUS
 
 
 def _segment_filter(points, start, goal, corridor_radius, t_buffer):

@@ -2,8 +2,8 @@ from launch import LaunchDescription
 from launch.actions import ExecuteProcess
 from launch_ros.actions import Node
 
-PACKAGE_NAME = "slam"
-ESEKF_PACKAGE_NAME = "slam" # Change this if your esekf node lives in a different package
+PACKAGE_NAME = "sgmh_slam"
+ESEKF_PACKAGE_NAME = "sgmh_slam" # Change this if your esekf node lives in a different package
 
 def package_process(executable: str) -> ExecuteProcess:
     # We keep this for visualizer and slam_tracker if they don't use rclpy/Node
@@ -28,6 +28,7 @@ def generate_launch_description():
             "publish_particles": True,
             "odom_topic": "/ground_truth/odom",
             "cones_topic": "/perception/cones",
+            "max_pending_frames": 15
         }],
     )
 

@@ -6,7 +6,7 @@ from collections import deque
 import matplotlib.pyplot as plt
 import numpy as np
 
-from slam.slam_core import (
+from sgmh_slam.slam_core import (
     DATA_ASSOCIATIONS_PATH,
     ICP_SUMMARY_PATH,
     PF_STATE_PATH,
@@ -86,6 +86,22 @@ def _matched_world_points(associations: list[dict]):
     return np.asarray(observed, dtype=float), np.asarray(targets, dtype=float), kinds
 
 
+def _route_world_points(associations: list[dict]):
+    """Constellation (route) point matches: kind-1 correspondences, kept apart from cone matches."""
+    observed, targets = [], []
+    for item in associations:
+        if item.get("target_kind") != "constellation_route":
+            continue
+        obs, target = item.get("observed_world"), item.get("landmark_world")
+        if obs is None or target is None:
+            continue
+        observed.append(obs)
+        targets.append(target)
+    if not observed:
+        return np.empty((0, 2)), np.empty((0, 2))
+    return np.asarray(observed, dtype=float), np.asarray(targets, dtype=float)
+
+
 def _autoscale_equal(ax, points, margin=2.0):
     points = np.asarray(points, dtype=float).reshape(-1, 2)
     if len(points) == 0:
@@ -127,6 +143,7 @@ def main():
         best_index = _best_hypothesis_index(summary)
         best_assoc = _hypothesis_associations(associations, best_index)
         observed_world, target_world, target_kinds = _matched_world_points(best_assoc)
+        route_obs, route_tgt = _route_world_points(best_assoc)
 
         for point in observed_world:
             cone_history.append(point)
@@ -171,6 +188,11 @@ def main():
             step = max(1, len(observed_world) // max(limit, 1))
             for obs, target in zip(observed_world[::step], target_world[::step]):
                 ax_icp.plot([obs[0], target[0]], [obs[1], target[1]], color="tab:red", alpha=0.45, linewidth=0.8)
+        if len(route_obs):
+            ax_icp.scatter(route_tgt[:, 0], route_tgt[:, 1], s=5, color="tab:cyan", alpha=0.6, label="route target")
+            ax_icp.scatter(route_obs[:, 0], route_obs[:, 1], s=5, color="tab:purple", alpha=0.6, label="route observed")
+            for obs, target in zip(route_obs[::3], route_tgt[::3]):
+                ax_icp.plot([obs[0], target[0]], [obs[1], target[1]], color="tab:purple", alpha=0.25, linewidth=0.5)
         best_summary = None
         if summary:
             for item in summary.get("hypotheses", []):
@@ -184,7 +206,7 @@ def main():
         ax_icp.set_ylabel("map y [m]")
         ax_icp.grid(True, linestyle=":", alpha=0.5)
         ax_icp.set_aspect("equal")
-        residual_points = np.vstack([observed_world, target_world]) if len(observed_world) else np.empty((0, 2))
+        residual_points = np.vstack([observed_world, target_world, route_obs, route_tgt]) if len(observed_world) else np.empty((0, 2))
         _autoscale_equal(ax_icp, residual_points)
         ax_icp.legend(loc="upper left", fontsize="small")
 
@@ -231,7 +253,10 @@ def main():
             f"Frame {frame} | best H{best_index + 1} | "
             f"matches={0 if not best_summary else int(best_summary.get('matches', 0))} | "
             f"target points={0 if not best_summary else int(best_summary.get('target_points', 0))} | "
-            f"constellation points={0 if not best_summary else int(best_summary.get('constellation_points', 0))}"
+            f"constellation pts src/tgt/matched="
+            f"{0 if not best_summary else int(best_summary.get('constellation_points', 0))}/"
+            f"{0 if not best_summary else int(best_summary.get('constellation_target_points', 0))}/"
+            f"{0 if not best_summary else int(best_summary.get('constellation_matches', 0))}"
         )
         plt.tight_layout(rect=(0.0, 0.0, 1.0, 0.95))
         plt.pause(0.01)

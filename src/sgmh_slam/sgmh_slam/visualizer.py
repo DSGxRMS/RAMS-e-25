@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Polygon
 
-from slam.slam_core import (
+from sgmh_slam.slam_core import (
     CAR_LENGTH,
     CAR_WIDTH,
     HYPOTHESES_PATH,
