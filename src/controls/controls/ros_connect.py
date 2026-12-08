@@ -119,6 +119,7 @@ class ROSInterface(Node):
         # Ground-truth velocity (SLAM odom twist is always 0; GT carries real twist).
         # We take POSITION/yaw from /slam/odom (PP's frame) but SPEED from GT.
         self.gt_speed = 0.0
+        self._gt_speed_sample = None  # (measurement timestamp in ns, forward speed)
         self.have_gt  = False
         self.gt_motion_sample = None         # Stamped planar speed for shutdown confirmation.
 
@@ -223,8 +224,9 @@ class ROSInterface(Node):
         linear = msg.twist.twist.linear
         self.gt_speed = float(linear.x)
         stamp = msg.header.stamp
-        self.gt_motion_sample = (stamp.sec * 1_000_000_000 + stamp.nanosec,
-                                 math.hypot(linear.x, linear.y))
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        self._gt_speed_sample = (stamp_ns, float(linear.x))
+        self.gt_motion_sample = (stamp_ns, math.hypot(linear.x, linear.y))
         self.have_gt = True
 
         # P1: refresh the freshness stamp; if this message ends a stale
@@ -574,14 +576,30 @@ class ROSInterface(Node):
             kept.append((px, py, ts, pseudo))
         self._accum = kept
 
-    def get_state(self, *, stamped=False):
+    def fresh_gt_speed(self):
+        """Return a finite forward speed from the current simulator clock window."""
+        sample = self._gt_speed_sample
+        if sample is None:
+            return None
+        stamp_ns, speed = sample
+        age = (self.get_clock().now().nanoseconds - stamp_ns) * 1e-9
+        if stamp_ns > 0 and -0.06 <= age <= self.GT_STALE_ZERO_S and math.isfinite(speed):
+            return speed
+        return None
+
+    def get_state(self, *, stamped=False, require_fresh_speed=False):
         """Returns (x, y, yaw, speed, have_odom).
 
         Position/yaw from /slam/odom_raw; speed from /ground_truth/odom (SLAM
         twist is 0). P1: the GT speed is freshness-gated (GT_STALE_WARN_S /
         GT_STALE_ZERO_S). Falls back to the SLAM twist speed when GT has never
         arrived, and forces 0.0 m/s once GT has been silent too long.
+        With require_fresh_speed, a missing or invalid speed is returned as None.
         """
+        x, y, yaw, pose_stamp = self._pose_snapshot
+        if require_fresh_speed:
+            state = x, y, yaw, self.fresh_gt_speed(), self.have_odom
+            return (*state, pose_stamp) if stamped else state
         spd = self.speed                       # SLAM twist fallback (= 0 today)
         if self.have_gt and self._gt_stamp is not None:
             age = (self.get_clock().now() - self._gt_stamp).nanoseconds * 1e-9
@@ -599,7 +617,6 @@ class ROSInterface(Node):
                 # the PI decelerates instead of planning from stale motion.
                 spd = 0.0
                 self._gt_ever_stale = True
-        x, y, yaw, pose_stamp = self._pose_snapshot
         state = x, y, yaw, spd, self.have_odom
         return (*state, pose_stamp) if stamped else state
 

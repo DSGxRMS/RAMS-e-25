@@ -188,6 +188,7 @@ def _run(resources):
         audit_pub.publish(msg)
 
     last_published_steering = None
+    speed_feedback_lost = False
 
     def publish_command(steering, speed, acceleration, *, solved=False):
         nonlocal last_published_steering
@@ -202,6 +203,17 @@ def _run(resources):
             steering_actuator.observe_command(
                 published * 1e-9, steering, decision * 1e-9, solved=solved)
         return published
+
+    def brake_for_speed_feedback(stage):
+        nonlocal command_publish_sim_ns, speed_feedback_lost
+        acceleration = -mppi.ACCEL_MAX
+        command_publish_sim_ns = publish_command(last_steer, 0.0, acceleration)
+        _audit_command("speed_feedback_lost", last_steer, 0.0, acceleration,
+                       speed_feedback_stage=stage)
+        if not speed_feedback_lost:
+            print("[control_node] Ground-truth speed unavailable. Braking until it returns.", flush=True)
+        speed_feedback_lost = True
+        time.sleep(0.05)
 
     def _to_path_msg(pts):
         m = PathMsg()
@@ -296,7 +308,11 @@ def _run(resources):
         # ---- get path and state ----
         new_path = ()
         path_source = "none"
-        cx, cy, yaw, speed, have_odom, pose_stamp = node.get_state(stamped=True)
+        cx, cy, yaw, speed, _, pose_stamp = node.get_state(
+            stamped=True, require_fresh_speed=True)
+        if speed is None:
+            brake_for_speed_feedback("before_solve")
+            continue
 
         # ---- P16: frame-split guard ----
         # The cone map lives in the SLAM-corrected frame; we plan in the GT
@@ -400,6 +416,12 @@ def _run(resources):
                                                   steering_state_s=steering_origin,
                                                   clearance_cones=node.clearance_cones(steering_origin)
                                                   if check_clearance else None)
+            if node.fresh_gt_speed() is None:
+                brake_for_speed_feedback("after_solve")
+                continue
+            if speed_feedback_lost:
+                print("[control_node] Ground-truth speed restored.", flush=True)
+                speed_feedback_lost = False
             last_path_bad  = bool(info.get("path_bad", False))
             if path_source == "planner":
                 rejected_planner = planner_path if last_path_bad else None

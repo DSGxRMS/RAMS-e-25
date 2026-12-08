@@ -379,7 +379,7 @@ def analyze(args):
                       cte=cycle.get("cte", legacy.get("cte")), best_to_ref_rms_m=best_tracking_rms,
                       predicted_paths=len(rollouts), scored_reference_points=len(ref),
                       cone_center_distance_m=closest, odom_frame_delta_m=split)
-        for key in ("speed_used", "raw_target_speed", "corner_speed", "speed_cap", "path_ahead",
+        for key in ("speed_used", "speed_feedback_stage", "raw_target_speed", "corner_speed", "speed_cap", "path_ahead",
                     "ahead_eff", "heading_err", "roll_ms", "cycle_ms", "horizon", "n_eff",
                     "cost_min", "cost_max", "temperature", "a0_std", "I_spd", "ff_part", "mppi_part",
                     "blue_in_fov", "yellow_in_fov", "path_exhausted", "path_bad", "bridge_fresh", "pp_silent",

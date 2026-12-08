@@ -29,6 +29,12 @@ Telson's separate 26 November Boa run recorded 16 native contact episodes involv
 
 ## Implemented changes
 
+### CTRL-06 · Brake when speed feedback is unavailable
+
+The old input path could treat missing ground-truth velocity as zero and ask for throttle while the car was still moving. The active controller now requires a finite forward-speed measurement with a simulator timestamp no more than 0.5 s old. It checks before solving and again after the solve. If feedback is unavailable, it holds the prior steering request, commands zero target speed, and requests -3.0 m/s². Fresh feedback allows tracking to resume.
+
+`ros_connect.py` keeps speed validity separate from measured standstill. `control_node.py` applies the brake and records `speed_feedback_lost`. `run_audit/report.py` exports the trigger stage in the timeline. The isolated ROS test exercised startup without GT speed, valid zero speed, feedback expiry during a delayed solve, repeated stale timestamps, non-finite speed, and resumption. Gazebo dropout verification is pending.
+
 ### CTRL-20 · Apply a lower corner-entry speed target immediately
 
 **Why.** In Boa Constrictor run `20261125-231353-me0ekac4`, the raw target fell from 5.99 to 2.88 m/s at 1.598 s after first motion. The issued target was still 5.53 m/s and the controller asked for +1.31 m/s². Its first braking request came 205 ms later. The planner path was available.
