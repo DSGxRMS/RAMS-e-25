@@ -1,8 +1,12 @@
 # Controls changes and next objectives
 
-Branch `abh_soum_integration` · Ground-truth EUFS Small Track · Updated 25 November 2026
+Branch `tel_soum_integration` · Ground-truth EUFS · Updated 8 December 2026
 
-The active controller is the mirror-symmetric Exp13 Stage 1 Neural ODE with MPPI. The current target-speed cap is 3 m/s. The long-term target is **at least 7 m/s average over a complete, repeatable lap**. The latest local drive averaged 2.60 m/s from first motion to the last command and 2.62 m/s gate to gate. The return still overlapped two surveyed cone positions in the chassis projection, and the contact recorder had no payload.
+The active controller is the mirror-symmetric Exp13 Stage 1 Neural ODE with MPPI. The Telson branch has a **6.0 m/s target-speed cap**. The long-term target is **at least 7 m/s average over a complete, repeatable lap**.
+
+`ros2 launch bringup stack_lapline.launch.py` starts the merged planner. `ros2 run controls control_node` starts Exp13 with seed 42, steering actuator prediction and synchronization, elapsed-time warm start, corner braking, and corner-speed preview. The swept cone clearance check and separate CUDA worker are opt-in.
+
+The controller follows PP's ordered path, brakes if that path expires or is unusable, and uses a stronger brake request if ground-truth speed is missing or invalid. See CTRL-06 and the planner-only tracking entry below.
 
 ## Next objectives
 
@@ -14,40 +18,42 @@ On the longer Boa recording, the ceiling fell by over 0.25 m/s on 150 of 418 mov
 
 Telson's separate 26 November Boa run recorded 16 native contact episodes involving 12 distinct cones. The first right-front-wheel hit occurred during tracking at 3.93 m/s against a 3.93 m/s raw target. His moving skidpad run recorded 34 episodes involving 21 cones, including repeated blue-side contacts at roughly 0.48 m cross-track error. Inspect the swept wheel and body clearance of both the reference and the chosen rollout at the first contact. The second skidpad recording stayed stationary with 825 one-point paths.
 
-**Current Telson baseline.** The 6.0 m/s Small Track run `20261125-203828-oelkohd_` completed a 20.71 s lap averaging 5.22 m/s. The later run `20261125-224833-u5hfpg30` verified CTRL-19 in Gazebo. The CTRL-20 corner braking change passed fixed-input replay and is ready for a matched GUI comparison. Then test slower and braking alternatives with the cone-clearance check before evaluating Shield-MPPI. The table below records the earlier shared-branch plan.
+**Earlier Telson Small Track baseline.** The 6.0 m/s Small Track run `20261125-203828-oelkohd_` completed a 20.71 s lap averaging 5.22 m/s. The later run `20261125-224833-u5hfpg30` verified CTRL-19 in Gazebo. The CTRL-20 corner braking change passed fixed-input replay and is ready for a matched GUI comparison. Then test slower and braking alternatives with the cone-clearance check before evaluating Shield-MPPI. The table below tracks the remaining controls work.
 
 | Order | Objective | What to build or test | Evidence to collect |
 | --- | --- | --- | --- |
 | 1 | **Check the whole car against cones** · CTRL-04 | Implemented as an opt-in Small Track experiment. The recorded geometry passed offline verification. Compare enabled and disabled runs in fresh GUI sessions. This is the geometric first step toward [Shield-MPPI](https://arxiv.org/abs/2302.11719). | Check clearance through the two return-gate scenarios, feasible candidate counts, false stops, physical braking and p95 solve overhead. |
-| 2 | **Handle stale state, late solves and resets** · CTRL-01, 06, 09, 18 | Represent missing speed explicitly. Reject stale commands before publish, and brake if the queued steering fills the active prediction horizon. Verify pose jumps and clock resets clear old plan, path and command history. Check the CUDA worker on the RTX 5050. | Replay slow CPU conditions, delayed feedback and resets. Confirm stale acceleration is suppressed and measure actual brake onset, stopping distance and recovery. Record decision-to-publish p50/p95 in simulation time. |
+| 2 | **Handle stale state, late solves and resets** · CTRL-01, 06, 09, 18 | CTRL-06 passed isolated ROS dropout tests. Check it in Gazebo. Handle late commands when feedback remains fresh and brake if the queued steering fills the active prediction horizon. Verify pose jumps and clock resets clear old plan, path and command history. Check the CUDA worker on the RTX 5050. | Replay slow CPU conditions, delayed feedback and resets. Confirm stale acceleration is suppressed and measure actual brake onset, stopping distance and recovery. Record decision-to-publish p50/p95 in simulation time. |
 | 3 | **Check planner recovery and command resumption** · CTRL-02, 03, 04 | Check the first returning planner route for forward progress and clearance. Preserve conservative speed while clearance or usable lookahead is poor. Send the planner team the frame IDs and geometry for gaps, discontinuities and unsafe routes. Planner algorithm edits are owned by that team. | Replay the 4.4 s gap and subsequent gate return from 15:25. Compare clearance, time spent near steering lock, time to resume tracking, stop rate and finish rate. |
 | 4 | **Finish state and steering timing** · CTRL-08, 09, 13, 16 | Align measured lateral velocity and yaw rate with the pose. Verify the slip convention and compare Exp13 predictions with measured motion before changing the state seed. Anchor warm-start reuse to the actual previous publication and test the backward-shift case. Keep measured wheel sync enabled for the warm-start A/B. | Compare short-horizon yaw and pose prediction errors, physical yaw reversals and lateral error on the opening, corner turn-in, and solve latency. The latest run had 12 backward shifts and fewer command movements but more yaw reversals than the prior drive. |
 | 5 | **Compare smoother MPPI sampling** | Audit the existing cost, temperature and sampling correction against [Williams et al.](https://arxiv.org/abs/1707.02342). Test [LP-MPPI](https://arxiv.org/html/2503.11717v3) first by filtering sample noise before rollouts. Then test [Smooth MPPI](https://arxiv.org/abs/2112.09988) by sampling steering rate. Change one option at a time with the same rollout budget. | Measure requested and applied steering movement, yaw reversals, lateral drift, turn-in, clearance and p95 solve time. Repeat fresh-world GUI trials with matched seed schedules. |
-| 6 | **Establish a repeatable clean-lap score** | Validate contact coverage, add oriented gate-to-gate lap scoring and flag resets or departures. Start collecting this evidence during objective 1. Use the Small Track GUI for comparable runs. | Report complete laps, contact count or unknown coverage, minimum physical clearance, mean and peak speed, recovery time and run-to-run variation at the 3 m/s target cap. |
+| 6 | **Establish a repeatable clean-lap score** | Validate contact coverage, add oriented gate-to-gate lap scoring and flag resets or departures. Start collecting this evidence during objective 1. Use the Small Track GUI for comparable runs. | Report complete laps, contact count or unknown coverage, minimum physical clearance, mean and peak speed, recovery time and run-to-run variation at a fixed target-speed cap. |
 | 7 | **Increase pace toward 7 m/s average** | Calibrate braking, lateral grip, curvature and visible path length. Build a speed envelope from those measurements and add bounded progress only within the checked corridor. Test higher caps in steps once the clean-lap baseline holds. [Liniger et al.](https://arxiv.org/abs/1711.07300) · [Stanford tire-limit speed control](https://ddl.stanford.edu/publications/conference-proceeding/speed-control-robust-path-tracking-automated-vehicles-tire-road) | Score gate-to-gate speed alongside contact coverage, clearance, finish rate and braking margin. |
 | Later | **Test robustness and maintain diagnostics** · CTRL-05, 07, 10–12 | Use measured model error to decide whether [Robust MPPI](https://arxiv.org/abs/2102.09027) or [Tube-MPPI](https://arxiv.org/abs/2110.07744) adds value. Repair the legacy smoke test and topic diagnostic. Track active legacy callers before changing old buffer and tangent helpers. Keep full shutdown logs for any distinct exit traceback. | Compare under measured disturbances. Confirm the smoke test runs with the active interface and the diagnostic shows the actual pose and speed topics. |
 
 ## Implemented changes
 
-### CTRL-06 · Brake when speed feedback is unavailable
+### CTRL-06 · Brake when speed feedback is unavailable · `868b138`
 
 The old input path could treat missing ground-truth velocity as zero and ask for throttle while the car was still moving. The active controller now requires a finite forward-speed measurement with a simulator timestamp no more than 0.5 s old. It checks before solving and again after the solve. If feedback is unavailable, it holds the prior steering request, commands zero target speed, and requests -3.0 m/s². Fresh feedback allows tracking to resume.
 
 `ros_connect.py` keeps speed validity separate from measured standstill. `control_node.py` applies the brake and records `speed_feedback_lost`. `run_audit/report.py` exports the trigger stage in the timeline. The isolated ROS test exercised startup without GT speed, valid zero speed, feedback expiry during a delayed solve, repeated stale timestamps, non-finite speed, and resumption. Gazebo dropout verification is pending.
 
-### Use PP as the sole path source for active MPPI
+### Use PP as the sole path source for active MPPI · `73989a4`
 
-Telson's planner owns the one-sided-cone fallback. The active controller now follows usable PP references, including PP-generated one-sided paths. If there is no usable planner reference, it holds the last steering request, sets a zero speed target, and requests 1.2 m/s² of deceleration. The existing heading guard still rejects badly aligned references when cones are one-sided or absent.
+The merged Telson–Abhi planner owns one-sided-cone fallback. The active controller now follows usable PP references, including PP-generated one-sided paths. If there is no usable planner reference, it holds the last steering request, sets a zero speed target, and requests 1.2 m/s² of deceleration. The existing heading guard still rejects badly aligned references when cones are one-sided or absent.
 
-`control_node.py` no longer tries a cone-wall fit, publishes a synthetic path, or applies its 1.5 m/s bridge cap and handback ramp. `ros_connect.py` and `path_reference.py` remove the wall-fit code and recovery path storage. The normal planner freshness and forward-distance checks still apply. Old run reports can still display recorded pseudo-path events.
+`control_node.py` no longer tries a cone-wall fit, publishes a synthetic path, or applies its 1.5 m/s bridge cap and handback ramp. `ros_connect.py` and `path_reference.py` remove the wall-fit code and recovery path storage. A usable reference has at least five valid points, a map-frame stamp no more than 0.5 simulator seconds old, and more than 3 m of path ahead. Old run reports can still display recorded pseudo-path events.
+
+**Verification.** The final controls build passed 29 functional tests. Isolated ROS inputs confirmed tracking a usable one-sided path, slowing down when it expires, and resuming with a fresh path. A full drive with the merged planner remains pending.
 
 ### CTRL-20 · Apply a lower corner-entry speed target immediately
 
 **Why.** In Boa Constrictor run `20261125-231353-me0ekac4`, the raw target fell from 5.99 to 2.88 m/s at 1.598 s after first motion. The issued target was still 5.53 m/s and the controller asked for +1.31 m/s². Its first braking request came 205 ms later. The planner path was available.
 
-**What changed.** With `MPPI_CORNER_BRAKING=1`, the controller applies the computed speed ceiling immediately when it falls. The target can rise by up to 3.0 m/s per simulation second, based on the existing acceleration limit. While speed exceeds the target, stored positive PI throttle cannot reduce the proportional braking request. The issued target still caps the rollout speed profile. The clearance check and PP recovery retain their existing interfaces. Use `MPPI_CORNER_BRAKING=0` for the original speed filter and PI behavior.
+**What changed.** With `MPPI_CORNER_BRAKING=1`, the controller applies the computed speed ceiling immediately when it falls. The target can rise by up to 3.0 m/s per simulation second, based on the existing acceleration limit. While speed exceeds the target, stored positive PI throttle cannot reduce the proportional braking request. The issued target still caps the rollout speed profile. Use `MPPI_CORNER_BRAKING=0` for the original speed filter and PI behavior.
 
-**Files.** [mppi_controller.py](src/controls/controls/mppi_controller.py) applies the target and PI changes. [run_session.py](src/controls/controls/run_session.py) records the toggle. [test_corner_braking.py](src/controls/test/test_corner_braking.py) covers the target step, throttle integral, rebound and recovery cap.
+**Files.** [mppi_controller.py](src/controls/controls/mppi_controller.py) applies the target and PI changes. [run_session.py](src/controls/controls/run_session.py) records the toggle. [test_corner_braking.py](src/controls/test/test_corner_braking.py) covers the target step, throttle integral, rebound and optional speed cap.
 
 **Verification.** The opt-out replay reproduced the original recorded speed targets and acceleration commands exactly on both Boa runs and the Small Track shutdown run. With the new policy enabled, the worst Boa entrance sample changes from +1.31 to −2.66 m/s² on the same inputs. On the longer Boa recording, 13 cycles of positive acceleration more than 0.25 m/s above the raw target dropped to zero. Tracking requests at or below −2.99 m/s² rose from 3 to 16. The replay holds speed and raw targets fixed, so this counts requests under recorded inputs. Twenty-six targeted controls tests passed, and the rebuilt Exp13 checkpoint smoke test verified the issued and rollout targets. Verify actual corner-entry speed, time spent braking, steering, clearance and lap time in fresh matched GUI runs.
 
@@ -121,13 +127,15 @@ Telson's planner owns the one-sided-cone fallback. The active controller now fol
 
 **Why.** The controls buffer could mix waypoints across updates, change the route through a gate and retain old geometry. After the refactor, a leftover variable in a recovery log caused a `NameError`.
 
-**What changed.** Active Exp13 consumes an ordered planner message with a 0.5 s freshness bound and separately tracks recovery geometry with a 1.5 s bound. It keys the spline cache on all points and projects progress using segments. Telemetry records which path source was used. The follow-up fixes the recovery log's stale variable.
+**What changed.** Exp13 began consuming an ordered planner message with a 0.5 s freshness bound. At the time it also tracked controller-generated recovery geometry with a 1.5 s bound. Commit `73989a4` removed that generated recovery path. It keys the spline cache on all points and projects progress using segments. Telemetry records which path source was used. The follow-up fixes the recovery log's stale variable.
 
 **Files.** [path_reference.py](src/controls/controls/path_reference.py), [ros_connect.py](src/controls/controls/ros_connect.py), [control_node.py](src/controls/controls/control_node.py), [mppi_controller.py](src/controls/controls/mppi_controller.py), [report.py](src/controls/controls/run_audit/report.py), and [test_path_reference.py](src/controls/test/test_path_reference.py). The crash fix is in `control_node.py`.
 
 **Verification.** The same recorded input replay reduced more-than-1 m reference jumps from 85 to 16 across 1,204 comparable update pairs. Subsequent Gazebo runs completed recording without the recovery-log crash. These results leave physical clearance through recovery open.
 
 ### `201d2da` and `49a030a` · Brake on rejection and limit recovery speed
+
+The recovery crawl cap and handback ramp described here are historical following `73989a4`. The rejection brake is active.
 
 **Why.** In acceleration mode a zero target-speed field alone does not brake the car. At recovery entry, the smoothed target could also remain above the intended crawl cap.
 
