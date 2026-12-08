@@ -689,9 +689,7 @@ class MPPIController:
                 steering_prediction=None, steering_state_s=None, clearance_cones=None):
         """Returns (steer, accel, info). `one_sided` = only one cone colour
         visible (from control_node's FOV counts); gates the bad-path guard.
-        `speed_cap` = optional hard cap (m/s) on the speed target -- used to
-        slow the car to a crawl while it follows a freshly fed PSEUDO bridge
-        (a straight-line guess; taking it at 4-5 m/s risks leaving the track)."""
+        `speed_cap` = optional hard cap (m/s) on the speed target."""
         if self._path_data is None:
             return 0.0, -self.ACCEL_MAX, {
                 "target_speed": 0.0, "cte": 0.0,
@@ -753,8 +751,7 @@ class MPPIController:
         path_is_bad = hd_bad and bool(one_sided)
 
         # Bail out early on a garbage path WITHOUT touching MPPI memory
-        # (nom warm start, _vr_lp, I_spd) so handback resumes from the last
-        # good plan. control_node's recovery takes the returned command over.
+        # (nom warm start, _vr_lp, I_spd). The control node requests braking.
         if path_is_bad:
             audit = {}
             if self.audit_enabled:
@@ -801,7 +798,7 @@ class MPPIController:
                       f"launch governor released", flush=True)
             else:
                 vr_raw = min(vr_raw, self.LAUNCH_CAP_MPS)
-        if speed_cap is not None:              # P14-c: crawl on pseudo bridges
+        if speed_cap is not None:
             vr_raw = min(vr_raw, float(speed_cap))
         if path_ahead <= self.STOP_PATH_M:
             vr_raw = 0.0                       # don't drive blind past the path end
