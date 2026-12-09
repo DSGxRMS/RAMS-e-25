@@ -19,9 +19,8 @@ from sgmh_slam.slam_core import (
     build_base_block,
     cones_in_view,
     magnetic_field_samples,
-    read_hypotheses,
+    read_worker_frame_inputs,
     read_state,
-    read_raw_cones,
     read_json,
     rolling_world_grid,
     atomic_write_npz,
@@ -40,6 +39,7 @@ MAGNETIC_NUM_RAYS = 10
 MAGNETIC_SAMPLES_PER_RAY = 5
 MAX_LOCAL_GRID_SAMPLES = 2200
 MAX_CIRCLE_SAMPLES = 1400
+MAX_FRAME_LAG = 3
 
 
 def _now():
@@ -197,14 +197,14 @@ def main():
             time.sleep(0.02)
             continue
         state_done = _now()
-        hypothesis_frame, hypotheses = read_hypotheses()
-        if hypothesis_frame != state.frame or hypotheses is None:
+        inputs = read_worker_frame_inputs()
+        if inputs is None or inputs["frame"] != state.frame or inputs["stamp_ns"] != state.stamp_ns:
             time.sleep(0.01)
             continue
-        raw_frame, raw_cones = read_raw_cones()
-        if raw_frame != state.frame:      # cones must belong to the same frame as pose + hypotheses
-            time.sleep(0.01)
-            continue
+        hypotheses, raw_cones = inputs["hypotheses"], inputs["raw_cones"]
+        if state.frame - last_frame > MAX_FRAME_LAG and last_frame >= 0:
+            # Latest-snapshot policy: skipped frames are intentional; never build a FIFO backlog.
+            print(f"sampler_worker: dropping stale frames through {state.frame - 1}", flush=True)
         if raw_cones is None or len(raw_cones) == 0:
             time.sleep(0.02)
             continue
@@ -240,6 +240,9 @@ def main():
         atomic_write_npz(
             SAMPLES_PATH,
             frame=np.array([state.frame]),
+            stamp_ns=np.array([state.stamp_ns], dtype=np.int64),
+            source_frame=np.array(["base_link"]),
+            map_frame=np.array(["map"]),
             state_pose=np.array(
                 [state.car_x, state.car_y, state.heading],
                 dtype=float,

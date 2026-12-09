@@ -27,6 +27,7 @@ ROUTES_PATH = RUNTIME_DIR / "routes.json"
 SIGNATURES_PATH = RUNTIME_DIR / "signatures.json"
 FIGURES_DIR = RUNTIME_DIR / "figures"          # one immutable snapshot per frame (never overwritten)
 FIGURE_KEEP_FRAMES = 60
+WORKER_MAX_FRAME_LAG = 3  # latest-snapshot workers drop, rather than queue, older work
 ICP_SUMMARY_PATH = RUNTIME_DIR / "icp_summary.json"
 DATA_ASSOCIATIONS_PATH = RUNTIME_DIR / "associations.json"
 PF_STATE_PATH = RUNTIME_DIR / "pf_state.json"
@@ -65,6 +66,8 @@ class VehicleState:
     car_x: float
     car_y: float
     heading: float
+    stamp_ns: int = 0
+    coordinate_frame: str = "map"
 
 
 def ensure_runtime() -> None:
@@ -257,16 +260,19 @@ def write_state(state: VehicleState) -> None:
     atomic_write_text(STATE_PATH, json.dumps(asdict(state)))
 
 
-def write_raw_cones(frame: int, cones: np.ndarray) -> None:
+def write_raw_cones(frame: int, cones: np.ndarray, stamp_ns: int = 0, coordinate_frame: str = "base_link") -> None:
     cones = np.asarray(cones, dtype=float).reshape(-1, 2)
     atomic_write_npz(
         RAW_CONES_PATH,
         frame=np.array([int(frame)]),
+        stamp_ns=np.array([int(stamp_ns)], dtype=np.int64),
+        coordinate_frame=np.array([coordinate_frame]),
         cones=cones,
     )
 
 
-def write_hypotheses(frame: int, hypotheses: Iterable["Hypothesis"]) -> None:
+def write_hypotheses(frame: int, hypotheses: Iterable["Hypothesis"], stamp_ns: int = 0,
+                     coordinate_frame: str = "map") -> None:
     particles = np.asarray(
         [[h.x, h.y, h.theta, h.weight] for h in hypotheses],
         dtype=float,
@@ -274,6 +280,8 @@ def write_hypotheses(frame: int, hypotheses: Iterable["Hypothesis"]) -> None:
     atomic_write_npz(
         HYPOTHESES_PATH,
         frame=np.array([int(frame)]),
+        stamp_ns=np.array([int(stamp_ns)], dtype=np.int64),
+        coordinate_frame=np.array([coordinate_frame]),
         particles=particles,
     )
 
@@ -292,6 +300,25 @@ def read_raw_cones():
             return int(data["frame"][0]), data["cones"].copy()
     except (FileNotFoundError, OSError, ValueError, KeyError):
         return None, None
+
+
+def read_worker_frame_inputs():
+    """Atomically-read snapshots and enforce the worker handoff frame contract.
+
+    The files are individually atomic but written separately; this check prevents a
+    transient mixture of frame N pose/hypotheses and frame N+1 observations.
+    """
+    try:
+        with np.load(RAW_CONES_PATH, allow_pickle=False) as raw, np.load(HYPOTHESES_PATH, allow_pickle=False) as hyp:
+            frame = int(raw["frame"][0])
+            stamp_ns = int(raw["stamp_ns"][0])
+            if (int(hyp["frame"][0]) != frame or int(hyp["stamp_ns"][0]) != stamp_ns
+                    or str(raw["coordinate_frame"][0]) != "base_link" or str(hyp["coordinate_frame"][0]) != "map"):
+                return None
+            return {"frame": frame, "stamp_ns": stamp_ns, "raw_cones": raw["cones"].copy(),
+                    "hypotheses": hyp["particles"].copy()}
+    except (FileNotFoundError, OSError, ValueError, KeyError, IndexError):
+        return None
 
 
 def read_routed_constellations(frame: int) -> dict[int, dict]:

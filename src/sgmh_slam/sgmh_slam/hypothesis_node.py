@@ -9,6 +9,8 @@ hypothesis_node.py — SLOW loop (scan-to-map data association). Never touches g
                        weight (truncated-Gaussian likelihood) → fuse → /slam/pose_measurement (stamp = cone stamp)
   /esekf/update_result ─► fused pose at the cone stamp → landmark map update
 
+Hypothesis generation / replacement / recovery now lives in hypothesis_manager.py (adaptive search).
+
 Differences from the old node:
   * no GT, no stabilize_hypotheses() leash, no particle resampling: hypotheses are re-seeded from the
     ESEKF posterior every frame, so they are multi-start ICP initialisations, not a second filter
@@ -33,11 +35,15 @@ from scipy.spatial import cKDTree
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Int32
 from std_msgs.msg import Header
+from std_msgs.msg import String
 
 from sgmh_slam.constellation_store import FigureStore, figure_from_payload
 from sgmh_slam.esekf_core import cov3_to_ros6, ros6_to_cov3
+from sgmh_slam.hypothesis_manager import HypothesisManager, RecoveryConfig
+from sgmh_slam.hypothesis_scoring import (CandidateConstellation, IcpScoringBackend,
+                                          ReferenceConstellation, ScoringRequest)
 from sgmh_slam.scan_matching import (  # wrap_angle: array-safe
-    LandmarkMap, evaluate_pose, evaluate_pose_figure, fuse_hypotheses, gated_icp, gated_icp_figure, transform, wrap_angle,
+    LandmarkMap, consistent_hypothesis_cluster, evaluate_pose, evaluate_pose_figure, fuse_hypotheses, gated_icp, gated_icp_figure, transform, wrap_angle,
 )
 from sgmh_slam.slam_core import (
     ICP_MAX_ASSOCIATION_DISTANCE,
@@ -78,7 +84,15 @@ class SlamNode(Node):
         super().__init__("hypothesis_node")
         p = self.declare_parameter
         p("cones_topic", "/perception/cones")
+        p("map_frame_id", "map")
+        p("cones_frame_id", "velodyne")  # source sensor frame on the PointCloud2 topic
+        p("body_frame_id", "base_link")   # frame expected by vehicle pose/ICP and worker handoffs
+        p("sensor_to_body_x", 0.0)          # static sensor origin expressed in body_frame_id
+        p("sensor_to_body_y", 0.0)
+        p("sensor_to_body_yaw", 0.0)
+        p("allow_empty_cones_frame_id", True)  # compatibility for perception sources that omit Header.frame_id
         p("esekf_prediction_topic", "/esekf/odom")
+        p("max_prediction_skew", 0.10)     # reject perception newer than the available ESEKF state
         p("update_result_topic", "/esekf/update_result")
         p("measurement_topic", "/slam/pose_measurement")
         p("proxy_state_topic", "/slam/proxy_state")
@@ -142,10 +156,31 @@ class SlamNode(Node):
         p("meas_cov_scale", 50.0)           # ICP uses a map built from our own estimates => errors are
         p("meas_floor_xy", 0.05)            # correlated with the prior; inflate R so the ESEKF is not
         p("meas_floor_theta", 0.01)         # over-confident. Tune on real data.
+        p("provisional_meas_cov_scale", 4.0) # extra R inflation when tentative landmarks supplied ICP geometry
         p("ambiguity_reject_xy", 1.0)
+        p("consensus_cluster_xy", 0.75)
+        p("consensus_cluster_yaw", 0.20)
+        p("consensus_ambiguity_ratio", 0.60)
         p("landmark_merge_radius", 0.45)
         p("landmark_confirm_count", 2)
         p("seed", 0)
+        p("update_status_topic", "/esekf/update_status")
+        # ---- adaptive hypothesis recovery (see hypothesis_manager.RecoveryConfig) -------------------------
+        p("rec_poor_quality", 0.35)         # absolute fit quality 0..1 below which a frame counts as poor
+        p("rec_good_quality", 0.55)         # ... and above which it counts as a success
+        p("rec_max_level", 3)
+        p("rec_search_max_xy", 3.0)         # [m] hard cap on the expanded search
+        p("rec_search_max_theta", 0.35)     # [rad]
+        p("rec_max_scouts", 5)              # transient ICP-only candidates, recovery only
+        p("rec_scouts_per_level", 2)
+        p("rec_poor_frames", 2)             # consecutive poor frames before expanding
+        p("rec_reject_frames", 3)           # consecutive rejected/withheld corrections before expanding
+        p("rec_unc_growth_ratio", 2.0)      # ESEKF sigma vs its value at the last clean correction
+        p("rec_unc_abs_xy", 0.30)           # [m] ... and above this absolute sigma
+        p("rec_exit_good_frames", 3)
+        p("rec_elite_count", 2)
+        p("rec_novelty_floor", 0.5)         # 1.0 = no tempering of repeated-landmark evidence
+        p("rec_min_separation", 0.5)
 
         g = lambda n: self.get_parameter(n).value
         self._g = g
@@ -157,8 +192,8 @@ class SlamNode(Node):
         self._hist_t: list[float] = []
         self._hist: list[tuple[np.ndarray, np.ndarray]] = []
         self._frame = 0
-        self._offsets = None             # (N,3) persistent hypothesis offsets from the ESEKF pose (weighted mean = 0)
-        self._w = np.full(self._n, 1.0 / self._n)
+        self._warned_empty_cones_frame = False
+        self._mgr = self._make_manager()   # owns offsets, weights, replacement and the recovery state machine
         self._map_tick = 0               # map life-cycle clock: counts map updates, NOT cone frames
         self._last_frame_t = None
         self._pending: dict[int, dict] = {}
@@ -172,14 +207,43 @@ class SlamNode(Node):
         self.create_subscription(PointCloud2, g("cones_topic"), self._cones_cb, best_effort)
         self.create_subscription(Int32, "/slam/constellations_ready", self._trigger_cb, 10)
         self.create_subscription(PoseWithCovarianceStamped, g("update_result_topic"), self._update_result_cb, 10)
+        self.create_subscription(String, g("update_status_topic"), self._update_status_cb, 10)
         self._meas_pub = self.create_publisher(PoseWithCovarianceStamped, g("measurement_topic"), 10)
         self._proxy_pub = self.create_publisher(Odometry, g("proxy_state_topic"), 10)
         self._part_pub = self.create_publisher(PointCloud2, "/slam/particles", 10) if g("publish_particles") else None
         self.create_timer(2.0, self._diagnostics_cb)
         self.get_logger().info(f"SlamNode (slow loop) ready — {self._n} multi-start hypotheses")
 
+    def _make_manager(self):
+        g = self._g
+        cfg = RecoveryConfig(
+            n_persistent=self._n,
+            seed_floor_xy=g("seed_floor_xy"), seed_floor_theta=g("seed_floor_theta"), seed_inflation=g("seed_inflation"),
+            diffusion_xy=g("diffusion_xy"), diffusion_theta=g("diffusion_theta"),
+            min_spread_xy=g("min_spread_xy"), min_spread_theta=g("min_spread_theta"), seed_max_xy=g("seed_max_xy"),
+            outlier_cost=g("outlier_cost"), icp_pull=g("icp_pull"),
+            weight_temperature=g("weight_temperature"), weight_forgetting=g("weight_forgetting"),
+            replace_cost_margin=g("replace_cost_margin"),
+            replace_noise_xy=g("replace_noise_xy"), replace_noise_theta=g("replace_noise_theta"),
+            poor_quality=g("rec_poor_quality"), good_quality=g("rec_good_quality"),
+            max_level=int(g("rec_max_level")), search_max_xy=g("rec_search_max_xy"),
+            search_max_theta=g("rec_search_max_theta"), max_scouts=int(g("rec_max_scouts")),
+            scouts_per_level=int(g("rec_scouts_per_level")), poor_frames_to_expand=int(g("rec_poor_frames")),
+            reject_to_expand=int(g("rec_reject_frames")), unc_growth_ratio=g("rec_unc_growth_ratio"),
+            unc_abs_xy=g("rec_unc_abs_xy"), exit_good_frames=int(g("rec_exit_good_frames")),
+            elite_count=int(g("rec_elite_count")), novelty_floor=g("rec_novelty_floor"),
+            min_sep=g("rec_min_separation"),
+        )
+        return HypothesisManager(cfg, self._rng)
+
     # ---------------------------------------------------------- ESEKF history
     def _esekf_cb(self, msg: Odometry):
+        if msg.header.frame_id != self._g("map_frame_id"):
+            self.get_logger().warn(f"[sync] rejected ESEKF state in frame '{msg.header.frame_id}'")
+            return
+        if msg.child_frame_id and msg.child_frame_id != self._g("body_frame_id"):
+            self.get_logger().warn(f"[sync] rejected ESEKF child frame '{msg.child_frame_id}'")
+            return
         t = _stamp_sec(msg.header.stamp)
         if self._hist_t and t < self._hist_t[-1] - 1.0:          # sim-time reset
             self._hist_t.clear(); self._hist.clear()
@@ -192,7 +256,11 @@ class SlamNode(Node):
     def _pose_at(self, t: float):
         if not self._hist_t:
             return None
-        if t <= 0.0 or t >= self._hist_t[-1]:
+        if t <= 0.0:
+            return self._hist[-1][0].copy(), self._hist[-1][1].copy(), self._hist_t[-1]
+        if t >= self._hist_t[-1]:
+            if t - self._hist_t[-1] > float(self._g("max_prediction_skew")):
+                return None
             return self._hist[-1][0].copy(), self._hist[-1][1].copy(), self._hist_t[-1]
         if t < self._hist_t[0]:
             return None
@@ -206,6 +274,20 @@ class SlamNode(Node):
     # ------------------------------------------------------------ cones → frame
     def _cones_cb(self, msg: PointCloud2):
         self._counters["cone_msgs"] += 1
+        source_frame = str(msg.header.frame_id).strip()
+        expected_frame = self._g("cones_frame_id")
+        if source_frame and source_frame != expected_frame:
+            self.get_logger().warn(f"[sync] rejected cones in frame '{source_frame}', expected '{expected_frame}'")
+            return
+        if not source_frame:
+            if not self._g("allow_empty_cones_frame_id"):
+                self.get_logger().warn("[sync] rejected cones with empty frame_id")
+                return
+            if not self._warned_empty_cones_frame:
+                self.get_logger().warn(
+                    f"[sync] accepting empty cone frame_id as '{expected_frame}' for compatibility; "
+                    "configure the perception publisher to set header.frame_id")
+                self._warned_empty_cones_frame = True
         t_msg = _stamp_sec(msg.header.stamp)
         if self._last_frame_t is not None:
             if t_msg < self._last_frame_t - 1.0:
@@ -213,13 +295,26 @@ class SlamNode(Node):
             elif t_msg - self._last_frame_t < float(self._g("min_cycle_period")):
                 return
         try:
-            pts = pc2.read_points(msg, field_names=("x", "y"), skip_nans=True)
+            names = {f.name for f in msg.fields}
+            has_colour = "rgb" in names or "rgba" in names
+            fields = ("x", "y", "rgb" if "rgb" in names else "rgba") if has_colour else ("x", "y")
+            pts = list(pc2.read_points(msg, field_names=fields, skip_nans=True))
             obs = np.array([[float(q[0]), float(q[1])] for q in pts], dtype=float).reshape(-1, 2)
+            # Keep the packed perception colour class when available. Unknown (-1) is intentionally permissive.
+            colours = np.array([int(q[2]) for q in pts], dtype=np.int64) if has_colour else np.full(len(obs), -1, dtype=np.int64)
         except Exception as exc:                                  # noqa: BLE001
             self.get_logger().warn(f"cone decode failed: {exc}")
             return
         if len(obs) == 0:
             return
+        # ICP and the ESEKF pose are defined in body_frame_id.  Preserve the source
+        # frame check above, then explicitly place sensor observations in body coordinates.
+        effective_source_frame = source_frame or expected_frame
+        if effective_source_frame != self._g("body_frame_id"):
+            sensor_to_body = np.array([float(self._g("sensor_to_body_x")),
+                                       float(self._g("sensor_to_body_y")),
+                                       float(self._g("sensor_to_body_yaw"))])
+            obs = transform(obs, sensor_to_body)
         found = self._pose_at(t_msg)
         if found is None:
             self._counters["no_pose"] += 1
@@ -232,14 +327,20 @@ class SlamNode(Node):
         self._last_frame_t = t_msg
         self._counters["frames"] += 1
         frame = self._frame
-        seeds = self._seed_hypotheses(pose, P3)
+        stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+        plan = self._mgr.plan(pose, P3)
+        # first n_persistent seeds are the persistent hypotheses; the rest are transient recovery scouts
+        seeds = [Hypothesis(float(q[0]), float(q[1]), float(q[2]),
+                            float(plan.weights[i]) if i < plan.n_persistent else 0.0)
+                 for i, q in enumerate(plan.poses)]
 
         # order matters: the sampler triggers on state.json and checks the other two for the same frame
-        write_raw_cones(frame, obs)
-        write_hypotheses(frame, seeds)
-        write_state(VehicleState(frame=frame, car_x=float(pose[0]), car_y=float(pose[1]), heading=float(pose[2])))
+        write_raw_cones(frame, obs, stamp_ns=stamp_ns, coordinate_frame=self._g("body_frame_id"))
+        write_hypotheses(frame, seeds[:plan.n_persistent], stamp_ns=stamp_ns, coordinate_frame="map")
+        write_state(VehicleState(frame=frame, car_x=float(pose[0]), car_y=float(pose[1]), heading=float(pose[2]),
+                                 stamp_ns=stamp_ns, coordinate_frame="map"))
 
-        ctx = {"frame": frame, "stamp": msg.header.stamp, "t": t_msg, "obs": obs, "prior": pose, "P": P3,
+        ctx = {"frame": frame, "stamp": msg.header.stamp, "stamp_ns": stamp_ns, "t": t_msg, "obs": obs, "colours": colours, "prior": pose, "P": P3,
                "seeds": seeds, "wall": time.perf_counter()}
         if self._map.size == 0:
             self._init_map(ctx)
@@ -252,40 +353,12 @@ class SlamNode(Node):
             self._extend_from_prior(self._pending.pop(min(self._pending)), "dropped frame")
             self._counters["dropped_frames"] += 1
 
-    def _enforce_spread(self, off, w, fxy, fth):
-        """Keep the cloud from collapsing: top up the weighted std to (fxy, fth) with jitter, re-centre."""
-        dev = off - w @ off
-        sx = math.sqrt(max(float(w @ (dev[:, 0] ** 2 + dev[:, 1] ** 2)) / 2.0, 0.0))
-        st = math.sqrt(max(float(w @ dev[:, 2] ** 2), 0.0))
-        if sx < fxy:
-            dev[:, :2] += self._rng.normal(size=(len(dev), 2)) * math.sqrt(fxy ** 2 - sx ** 2)
-        if st < fth:
-            dev[:, 2] += self._rng.normal(size=len(dev)) * math.sqrt(fth ** 2 - st ** 2)
-        return dev - w @ dev
-
-    def _seed_hypotheses(self, pose, P3):
-        """Hypotheses = ESEKF pose + persistent offsets (+ small diffusion). Weights persist across frames."""
-        n = self._n
-        fxy = max(float(self._g("min_spread_xy")), 0.5 * math.sqrt(max(P3[0, 0], P3[1, 1], 0.0)))
-        fth = max(float(self._g("min_spread_theta")), 0.5 * math.sqrt(max(P3[2, 2], 0.0)))
-        if self._offsets is None:
-            scale = float(self._g("seed_inflation"))
-            self._offsets = self._rng.normal(size=(n, 3)) * np.array(
-                [self._g("seed_floor_xy"), self._g("seed_floor_xy"), self._g("seed_floor_theta")]) * scale
-            self._offsets -= self._w @ self._offsets
-        off = self._offsets + self._rng.normal(size=(n, 3)) * np.array(
-            [self._g("diffusion_xy"), self._g("diffusion_xy"), self._g("diffusion_theta")])
-        off = self._enforce_spread(off, self._w, fxy, fth)
-        cap = float(self._g("seed_max_xy"))
-        norms = np.hypot(off[:, 0], off[:, 1])
-        scale = np.where(norms > cap, cap / np.maximum(norms, 1e-9), 1.0)
-        off[:, :2] *= scale[:, None]
-        return [Hypothesis(float(pose[0] + o[0]), float(pose[1] + o[1]), float(wrap_angle(pose[2] + o[2])), float(wi))
-                for o, wi in zip(off, self._w)]
-
     def _init_map(self, ctx):
-        self._map.add(transform(ctx["obs"], ctx["prior"]), self._map_tick, confirmed=True)
-        self.get_logger().info(f"[map] initialised with {self._map.size} cones at frame {ctx['frame']}")
+        # Bootstrap landmarks remain tentative.  They become ICP targets only after
+        # independent re-observation, preventing one bad initial pose from becoming map truth.
+        self._map.add(transform(ctx["obs"], ctx["prior"]), self._map_tick, confirmed=False,
+                      vehicle_xy=ctx["prior"][:2], colours=ctx["colours"])
+        self.get_logger().info(f"[map] seeded {self._map.size} tentative cones at frame {ctx['frame']}")
 
     # ------------------------------------------------------------- trigger → ICP
     def _trigger_cb(self, msg: Int32):
@@ -303,6 +376,11 @@ class SlamNode(Node):
     def _ingest_figure(self, ctx):
         """Load this frame's constellation snapshot (keyed by frame, so it can never be another frame's)."""
         payload = read_figure(ctx["frame"])
+        if payload is not None and (int(payload.get("stamp_ns", -1)) != int(ctx["stamp_ns"])
+                                    or payload.get("source_frame") != self._g("body_frame_id")
+                                    or payload.get("map_frame") != self._g("map_frame_id")):
+            self.get_logger().warn(f"[sync] rejected constellation with mismatched metadata for frame {ctx['frame']}")
+            payload = None
         fig = figure_from_payload(payload, spacing=float(self._g("figure_route_spacing")), t=ctx["t"]) if payload else None
         if fig is None:
             self._counters["no_figure"] = self._counters.get("no_figure", 0) + 1
@@ -323,17 +401,125 @@ class SlamNode(Node):
                 meta = meta + extra_meta
         return pts, meta
 
+    def _run_icp_pass(self, ctx, ids, base_pts, base_colours, matching_mode):
+        """Run the unchanged ICP/scoring inputs against one class of map targets.
+
+        Provisional mode uses the established map plus tentative landmarks.  The
+        existing optional constellation and historical-figure inputs remain
+        available in both modes; their own existing controls still decide whether
+        they are enabled.
+        """
+        frame, obs = ctx["frame"], ctx["obs"]
+        min_m = int(self._g("icp_min_correspondences"))
+        routes = read_routed_constellations(frame) if self._g("use_constellation_icp") else {}
+        shared_tree = cKDTree(base_pts) if len(base_pts) else None
+        sigma = float(self._g("obs_sigma"))
+        fig = ctx.get("figure")
+        r_pts = r_nrm = r_tree = None
+        if fig is not None:
+            r_pts, r_nrm, _ = self._figs.route_target(
+                exclude_frame=frame, last_n=int(self._g("figure_history_frames")),
+                only_posterior=bool(self._g("figure_only_posterior")),
+                near=ctx["prior"][:2], radius=float(self._g("figure_target_radius")),
+                max_points=int(self._g("figure_max_target_points")))
+            if len(r_pts):
+                r_tree = cKDTree(r_pts)
+        use_fig = fig is not None and r_tree is not None
+        fig_kw = dict(route_weight=float(self._g("figure_route_weight")), route_gate=float(self._g("figure_route_gate")),
+                      route_huber=float(self._g("figure_route_huber")), route_sigma=float(self._g("figure_route_sigma")),
+                      route_cost_weight=float(self._g("figure_route_cost_weight")))
+        results, summaries, assoc_out, seed_costs = [], [], [], []
+        for i, seed in enumerate(ctx["seeds"]):
+            tgt, meta = self._target_for(i, ctx, ids, base_pts, routes)
+            tree = shared_tree if len(tgt) == len(base_pts) else cKDTree(tgt)
+            icp_kw = dict(max_iterations=int(self._g("icp_max_iterations")), gate_start=float(self._g("icp_max_association_distance")),
+                          gate_end=float(self._g("icp_final_gate")), ratio=float(self._g("icp_ratio_test")), sigma=sigma,
+                          outlier_cost=float(self._g("outlier_cost")), min_matches=min_m, tol=float(self._g("icp_tolerance")))
+            eval_kw = dict(gate=float(self._g("weight_gate")), sigma=float(self._g("weight_sigma")),
+                           outlier_cost=float(self._g("outlier_cost")), ratio=float(self._g("icp_ratio_test")))
+            seed_pose = (seed.x, seed.y, seed.theta)
+            if use_fig:
+                s_pts, _ = fig.route_body(i)
+                res = gated_icp_figure(obs, tgt, seed_pose, source_route=s_pts, target_route=r_pts, target_route_normals=r_nrm,
+                                       tree=tree, route_tree=r_tree, route_info_weight=float(self._g("figure_route_info_weight")),
+                                       source_colours=ctx["colours"], target_colours=base_colours if len(tgt) == len(base_pts) else None,
+                                       **fig_kw, **icp_kw)
+                seed_cost, _ = evaluate_pose_figure(obs, tgt, seed_pose, tree, source_route=s_pts, target_route=r_pts,
+                    target_route_normals=r_nrm, route_tree=r_tree, route_gate=fig_kw["route_gate"],
+                    route_sigma=fig_kw["route_sigma"], route_cost_weight=fig_kw["route_cost_weight"], **eval_kw)
+            else:
+                res = gated_icp(obs, tgt, seed_pose, tree=tree, source_colours=ctx["colours"],
+                                target_colours=base_colours if len(tgt) == len(base_pts) else None, **icp_kw)
+                seed_cost, _ = evaluate_pose(obs, tgt, seed_pose, tree, **eval_kw)
+            seed_costs.append(seed_cost)
+            good = res.ok and res.fitness >= float(self._g("icp_min_fitness")) and res.rmse <= float(self._g("icp_max_rmse"))
+            results.append((res, good))
+            Rm, Tm = pose_matrix(*res.pose)
+            summaries.append({"index": i, "seed": [seed.x, seed.y, seed.theta], "pose": res.pose.tolist(), "R": Rm.tolist(),
+                "T": Tm.tolist(), "rmse": res.rmse if np.isfinite(res.rmse) else None, "fitness": res.fitness,
+                "matches": int(res.matches), "iterations": int(res.iterations), "converged": bool(res.converged),
+                "target_points": int(len(tgt)), "matching_mode": matching_mode, "accepted": bool(good),
+                "cost": res.cost if np.isfinite(res.cost) else None, "seed_cost": float(seed_cost),
+                "route_source_points": int(getattr(res, "route_points", 0)), "route_matches": int(getattr(res, "route_matches", 0)),
+                "route_target_points": int(0 if r_pts is None else len(r_pts)), "constellation_points": int(getattr(res, "route_points", 0)),
+                "constellation_matches": int(getattr(res, "route_matches", 0)), "constellation_target_points": int(0 if r_pts is None else len(r_pts))})
+            assoc_out.append({"index": i, "matching_mode": matching_mode, "associations": [
+                {"observation_index": int(o), "landmark_id": meta[int(t)]["landmark_id"], "target_index": int(t),
+                 "target_kind": meta[int(t)]["kind"], "edge": meta[int(t)]["edge"], "distance": float(d),
+                 "observed_local": obs[int(o)].tolist(), "observed_world": transform(obs[int(o):int(o) + 1], res.pose)[0].tolist(),
+                 "landmark_world": tgt[int(t)].tolist()} for o, t, d in zip(res.obs_idx, res.tgt_idx, res.dist)]})
+        return results, summaries, assoc_out, seed_costs, r_pts
+
     def _process_frame(self, ctx):
         if not self._g("icp_enabled"):
+            return
+        if not self._mgr.claim_frame(ctx["frame"]):      # a perception frame is evidence exactly once
+            self._counters["duplicate_evaluations"] = self._counters.get("duplicate_evaluations", 0) + 1
             return
         t0 = time.perf_counter()
         frame, obs = ctx["frame"], ctx["obs"]
         ids, base_pts = self._map.confirmed()
+        base_colours = self._map.colour[ids]
         min_m = int(self._g("icp_min_correspondences"))
-        if len(base_pts) < min_m:
-            self.get_logger().info(f"[ICP] frame {frame}: only {len(base_pts)} confirmed landmarks")
-            self._extend_from_prior(ctx, "few landmarks")
-            return
+        ctx["matching_mode"] = "confirmed"
+        # The bootstrap/new-region case has no valid confirmed target tree to
+        # score against.  Treat it as zero confirmed support and proceed to the
+        # tentative fallback instead of calling fixed-pose scoring with no tree.
+        if len(base_pts) >= min_m:
+            results, summaries, assoc_out, seed_costs, pass_r_pts = self._run_icp_pass(
+                ctx, ids, base_pts, base_colours, ctx["matching_mode"])
+        else:
+            results, summaries, assoc_out, seed_costs, pass_r_pts = [], [], [], [], None
+        # Fall back only for the stated condition: the confirmed map supplied too
+        # little correspondence geometry.  A well-supported confirmed match that
+        # fails another quality gate is not silently replaced by tentative evidence.
+        confirmed_support = max((res.matches for res, _ in results), default=0)
+        if confirmed_support < min_m:
+            tentative_ids, tentative_pts = self._map.tentative()
+            # Keep the confirmed landmarks in the provisional target.  Replacing
+            # them with tentative-only geometry created a gap when (for example)
+            # two or three landmarks had just been promoted: neither set alone
+            # met the minimum, although their joint map geometry did.
+            provisional_ids = np.concatenate([ids, tentative_ids])
+            provisional_pts = np.vstack([base_pts, tentative_pts])
+            if len(tentative_pts) and len(provisional_pts) >= min_m:
+                self.get_logger().info(
+                    f"[ICP] frame {frame}: confirmed support={confirmed_support}; retrying against "
+                    f"{len(ids)} confirmed + {len(tentative_pts)} tentative landmarks")
+                ctx["matching_mode"] = "provisional"
+                ids, base_pts = provisional_ids, provisional_pts
+                base_colours = self._map.colour[ids]
+                results, summaries, assoc_out, seed_costs, pass_r_pts = self._run_icp_pass(
+                    ctx, ids, base_pts, base_colours, ctx["matching_mode"])
+            else:
+                self.get_logger().info(
+                    f"[ICP] frame {frame}: confirmed support={confirmed_support}; only "
+                    f"{len(ids)} confirmed + {len(tentative_pts)} tentative landmarks — measurement withheld")
+                self._counters["icp_failed"] += 1
+                for e in self._mgr.note_no_valid_hypothesis():
+                    self.get_logger().info(f"[recovery] frame {frame}: {e}")
+                self._extend_from_prior(ctx, "no usable map geometry")
+                return
         routes = read_routed_constellations(frame) if self._g("use_constellation_icp") else {}
         shared_tree = cKDTree(base_pts)
         sigma = float(self._g("obs_sigma"))
@@ -355,9 +541,13 @@ class SlamNode(Node):
             route_huber=float(self._g("figure_route_huber")), route_sigma=float(self._g("figure_route_sigma")),
             route_cost_weight=float(self._g("figure_route_cost_weight")),
         )
+        # The pass result is the source of truth for diagnostics too; in
+        # provisional mode no route target was admitted to the registration.
+        r_pts = pass_r_pts
 
-        results, summaries, assoc_out, seed_costs = [], [], [], []
-        for i, seed in enumerate(ctx["seeds"]):
+        # Registration was performed above.  Keep the downstream scoring, recovery,
+        # consensus and fusion pipeline exactly shared between both target modes.
+        for i, seed in ():
             tgt, meta = self._target_for(i, ctx, ids, base_pts, routes)
             tree = shared_tree if len(tgt) == len(base_pts) else cKDTree(tgt)
             icp_kw = dict(
@@ -377,13 +567,15 @@ class SlamNode(Node):
                 res = gated_icp_figure(
                     obs, tgt, seed_pose, source_route=s_pts, target_route=r_pts, target_route_normals=r_nrm,
                     tree=tree, route_tree=r_tree,
-                    route_info_weight=float(self._g("figure_route_info_weight")), **fig_kw, **icp_kw)
+                    route_info_weight=float(self._g("figure_route_info_weight")), source_colours=ctx["colours"],
+                    target_colours=base_colours if len(tgt) == len(base_pts) else None, **fig_kw, **icp_kw)
                 seed_cost, seed_matches = evaluate_pose_figure(
                     obs, tgt, seed_pose, tree, source_route=s_pts, target_route=r_pts,
                     target_route_normals=r_nrm, route_tree=r_tree, route_gate=fig_kw["route_gate"],
                     route_sigma=fig_kw["route_sigma"], route_cost_weight=fig_kw["route_cost_weight"], **eval_kw)
             else:
-                res = gated_icp(obs, tgt, seed_pose, tree=tree, **icp_kw)
+                res = gated_icp(obs, tgt, seed_pose, tree=tree, source_colours=ctx["colours"],
+                                target_colours=base_colours if len(tgt) == len(base_pts) else None, **icp_kw)
                 seed_cost, seed_matches = evaluate_pose(obs, tgt, seed_pose, tree, **eval_kw)
             seed_costs.append(seed_cost)
             good = (res.ok and res.fitness >= float(self._g("icp_min_fitness"))
@@ -425,90 +617,124 @@ class SlamNode(Node):
                      "observed_local": s_pts_i[ro[j]].tolist(), "observed_world": s_world[j].tolist(),
                      "landmark_world": r_pts[res.route_tgt_idx[j]].tolist()}
                     for j in keep]
-        self._counters["icp_runs"] += 1
+        self._counters["icp_runs"] += 1 + int(ctx["matching_mode"] == "provisional")
+        # The scoring boundary owns externally visible similarity/ranking/ambiguity
+        # semantics.  Its ICP adapter wraps the unchanged registration results here;
+        # a GNN backend can replace this one without touching the estimator, manager,
+        # consensus, or map code.
+        candidates = [CandidateConstellation(
+                          i, np.array([seed.x, seed.y, seed.theta]), ctx["t"], frame,
+                          points=transform(obs, np.array([seed.x, seed.y, seed.theta])))
+                      for i, seed in enumerate(ctx["seeds"])]
+        request = ScoringRequest(ReferenceConstellation(obs, ctx["t"], frame, ctx["colours"]), candidates,
+                                 frame_info={"map_frame": self._g("map_frame_id"),
+                                             "reference_coordinate_frame": self._g("body_frame_id"),
+                                             "candidate_coordinate_frame": self._g("map_frame_id"), "source_frame": frame,
+                                             "timestamp": ctx["t"], "backend_inputs": "icp"})
+        def cached_icp_match(_request, candidate):
+            index = int(candidate.hypothesis_id)
+            return results[index][0], seed_costs[index]
+        scoring = IcpScoringBackend(cached_icp_match, float(self._g("icp_min_fitness")),
+                                    float(self._g("icp_max_rmse"))).score(request)
+        score_by_id = {score.hypothesis_id: score for score in scoring.scores}
+        rank_by_id = {hypothesis_id: rank for rank, hypothesis_id in enumerate(scoring.ranked_hypotheses, start=1)}
+        for summary in summaries:
+            scored = score_by_id[summary["index"]]
+            summary["similarity"] = scored.similarity
+            summary["rank"] = rank_by_id[summary["index"]]
+            summary["matching_quality"] = {"accepted": scored.quality.accepted, "matches": scored.quality.matches,
+                                           "fitness": scored.quality.fitness, "rmse": scored.quality.rmse,
+                                           "converged": scored.quality.converged}
+            summary["scoring_ambiguous"] = scoring.ambiguous
         self._record_summary(frame, summaries)
         write_data_associations(frame, assoc_out)
 
-        good = [r for r, ok in results if ok]
+        good = [results[score.hypothesis_id][0] for score in scoring.scores if score.quality.accepted]
         if not good:
             self._counters["icp_failed"] += 1
             self.get_logger().info(f"[ICP] frame {frame}: no hypothesis passed quality gates "
                                    f"(best matches={max(r.matches for r, _ in results)})")
+            for e in self._mgr.note_no_valid_hypothesis():
+                self.get_logger().info(f"[recovery] frame {frame}: {e}")
             self._extend_from_prior(ctx, "icp failed")
             return
 
-        n = len(results)
-        seed_poses = np.array([[hy.x, hy.y, hy.theta] for hy in ctx["seeds"]])
+        n = self._n
+        seed_poses = np.array([[hy.x, hy.y, hy.theta] for hy in ctx["seeds"]])     # n persistent + scouts
         refined = np.array([r.pose for r, _ in results])
         okm = np.array([g for _, g in results])
-        # weights/replacement use the cost AT EACH HYPOTHESIS' OWN POSE (post-ICP they all coincide)
-        cost = np.array([c if g else np.inf for c, (_, g) in zip(seed_costs, results)])
-        cmin = float(cost.min())
+        ids_arr = np.asarray(ids)
+        matched = [set(int(ids_arr[t]) for t in r.tgt_idx if 0 <= int(t) < len(ids_arr)) for r, _ in results]
 
-        # 1. recursive weights: previous weight x ICP likelihood (truncated-Gaussian cost), then forgetting
-        lik = np.where(okm, np.exp(-0.5 * float(self._g("weight_temperature")) * (cost - cmin)), 0.0)
-        w = self._w * lik
-        w = lik.copy() if w.sum() <= 0 else w
-        w = w / w.sum()
-        lam = float(self._g("weight_forgetting"))
-        w = (1.0 - lam) * w + lam / n
-
-        # 2. hypotheses whose ICP error is too far above the best (or failed) are replaced by best + noise
-        bad = (~okm) | ((cost - cmin) > float(self._g("replace_cost_margin")))
-        use = okm & ~bad
-        best = int(np.argmax(np.where(use, w, -1.0)))
-
-        # 3. survivors move only PARTLY toward their own ICP result -> the cloud does not collapse
-        pull = float(self._g("icp_pull"))
-        d = refined - seed_poses
-        d[:, 2] = wrap_angle(d[:, 2])
-        particles = seed_poses.copy()
-        particles[use] += pull * d[use]
-        for i in np.flatnonzero(bad):
-            particles[i] = refined[best] + self._rng.normal(size=3) * np.array(
-                [self._g("replace_noise_xy"), self._g("replace_noise_xy"), self._g("replace_noise_theta")])
-        particles[:, 2] = wrap_angle(particles[:, 2])
-
-        # 4. measurement = weighted average of the surviving hypotheses (their persistent weights)
-        use_idx = np.flatnonzero(use)
-        est = refined[use_idx] if self._g("estimate_from") == "refined" else particles[use_idx]
-        weights = w[use_idx]
-        z, R, spread = fuse_hypotheses(est, weights, np.array([results[i][0].cov for i in use_idx]))
-
-        # 5. persist: replaced hypotheses restart at mean weight; offsets are re-centred on the ESEKF pose
-        w_new = w.copy()
-        w_new[bad] = 1.0 / n
-        w_new /= w_new.sum()
-        off = particles - ctx["prior"]
-        off[:, 2] = wrap_angle(off[:, 2])
-        off -= w_new @ off
-        self._offsets, self._w = off, w_new
-        neff = float(1.0 / np.sum(w_new ** 2))
+        # ONE evidence update for this frame, however many candidates (persistent + scouts) were evaluated on it
+        ev = self._mgr.evaluate(
+            prior=ctx["prior"], P3=ctx["P"], seed_poses=seed_poses, refined=refined, ok=okm,
+            seed_cost=np.array(seed_costs), refined_cost=np.array([r.cost for r, _ in results]),
+            n_obs=len(obs), covs=np.array([r.cov for r, _ in results]), matched_ids=matched,
+            allow_low_quality=ctx["matching_mode"] == "provisional")
+        for e in ev.events:
+            self.get_logger().info(f"[recovery] frame {frame}: {e}")
+        particles, w_new, bad, neff = ev.particles, ev.w, ev.replaced, ev.neff
+        off = self._mgr.offsets
         for i, s in enumerate(summaries):
-            s["weight"] = float(w_new[i])
-            s["replaced"] = bool(bad[i])
+            s["weight"] = float(w_new[i]) if i < n else 0.0
+            s["replaced"] = bool(bad[i]) if i < n else False
+            s["transient"] = bool(i >= n)
+            s["promoted"] = bool(i in ev.promoted_scouts)
+        self._record_summary(frame, summaries)
+
+        if not ev.use_any:
+            self._mgr.note_correction_outcome(False)
+            self.get_logger().info(f"[ICP] frame {frame}: no usable hypothesis after quality check "
+                                   f"(quality={ev.quality:.2f}, level={ev.level}) — measurement withheld")
+            self._extend_from_prior(ctx, "no usable hypothesis")
+            return
+
+        # measurement = weighted average of the surviving hypotheses (+ scouts that took over a slot)
+        est = ev.fuse_refined if self._g("estimate_from") == "refined" else ev.fuse_particle
+        cluster, modes = consistent_hypothesis_cluster(
+            est, ev.fuse_w, ev.fuse_cov, xy_gate=float(self._g("consensus_cluster_xy")),
+            yaw_gate=float(self._g("consensus_cluster_yaw")), ambiguity_ratio=float(self._g("consensus_ambiguity_ratio")))
+        if modes["ambiguous"] or len(cluster) == 0:
+            self.get_logger().info(f"[ICP] frame {frame}: unresolved pose modes {modes['clusters']} — measurement withheld")
+            self._mgr.note_correction_outcome(False)
+            # No prior-based map extension here: localisation ambiguity must not create permanent map content.
+            return
+        z, R, spread = fuse_hypotheses(est[cluster], ev.fuse_w[cluster], ev.fuse_cov[cluster])
         if math.sqrt(max(spread[0, 0], spread[1, 1])) > float(self._g("ambiguity_reject_xy")):
             self.get_logger().info(f"[ICP] frame {frame}: hypotheses disagree (spread "
                                    f"{math.sqrt(max(spread[0, 0], spread[1, 1])):.2f} m) — measurement withheld")
+            self._mgr.note_correction_outcome(False)
             self._extend_from_prior(ctx, "ambiguous")
             return
         R = float(self._g("meas_cov_scale")) * R + np.diag([float(self._g("meas_floor_xy")) ** 2] * 2
                                                            + [float(self._g("meas_floor_theta")) ** 2])
+        if ctx["matching_mode"] == "provisional":
+            # Preserve every ICP acceptance condition; reduce only the ESEKF's
+            # confidence in geometry whose landmark positions are still tentative.
+            R *= float(self._g("provisional_meas_cov_scale"))
 
         innov = np.array([z[0] - ctx["prior"][0], z[1] - ctx["prior"][1], wrap_angle(z[2] - ctx["prior"][2])])
         S = ctx["P"] + R
         maha = float(innov @ np.linalg.solve(S, innov))
+        # Keep the full frame context, including matching_mode, across the delayed
+        # ESEKF transaction.  It must be registered before publishing: the worker
+        # can accept and publish a result before this callback returns.
+        self._awaiting_update[_stamp_key(ctx["stamp"])] = ctx
         self._publish_measurement(ctx["stamp"], z, R)
         self._counters["measurements"] += 1
-        # landmark map is updated from the ESEKF's fused pose when /esekf/update_result arrives
-        self._awaiting_update[_stamp_key(ctx["stamp"])] = ctx
         while len(self._awaiting_update) > 12:     # ESEKF never confirmed (gated/rejected): extend from prior
             self._extend_from_prior(self._awaiting_update.pop(next(iter(self._awaiting_update))), "update not confirmed")
+            self._mgr.note_correction_outcome(False)
 
         diag = {"effective_hypotheses": neff, "replaced": int(bad.sum()),
                 "cloud_spread_xy": float(math.sqrt(max(float(w_new @ (off[:, 0] ** 2 + off[:, 1] ** 2)) / 2.0, 0.0))),
                 "spread_xy": float(math.sqrt(max(spread[0, 0], spread[1, 1]))), "mahalanobis_vs_prior": maha,
-                "n_good": len(good), "weights": w_new.tolist()}
+                "n_good": len(good), "weights": w_new.tolist(),
+                "recovery_level": ev.level, "mode": ev.mode, "frame_quality": ev.quality,
+                "matching_mode": ctx["matching_mode"],
+                "evidence_factor": ev.evidence_factor, "reject_streak": self._mgr.reject_streak,
+                "scouts": int(len(ctx["seeds"]) - n), "promoted": len(ev.promoted), "pose_modes": modes["clusters"]}
         fused = VehicleState(frame=frame, car_x=float(z[0]), car_y=float(z[1]), heading=float(z[2]))
         write_pf_state(frame, fused, diag)
         write_esekf_proxy_correction(frame, {
@@ -520,17 +746,20 @@ class SlamNode(Node):
         self._publish_particles(ctx["stamp"], particles)
         best = int(np.argmin([r.cost for r in good]))
         self.get_logger().info(
-            f"[ICP] frame {frame} | good={len(good)}/{len(results)} | matches={good[best].matches} "
+            f"[ICP] frame {frame} ({ctx['matching_mode']}) | good={len(good)}/{len(results)} | matches={good[best].matches} "
             f"rmse={good[best].rmse:.3f} | route src/tgt/match={getattr(good[best], 'route_points', 0)}/"
             f"{0 if r_pts is None else len(r_pts)}/{getattr(good[best], 'route_matches', 0)} | innov=({innov[0]:+.2f},{innov[1]:+.2f},{math.degrees(innov[2]):+.1f}°) "
-            f"maha={maha:.1f} | neff={neff:.1f} repl={int(bad.sum())} spread={diag['cloud_spread_xy']:.2f} | map={self._map.size} | {1000 * (time.perf_counter() - t0):.0f} ms "
+            f"maha={maha:.1f} | {ev.mode}(L{ev.level}) q={ev.quality:.2f} ev={ev.evidence_factor:.2f} | neff={neff:.1f} repl={int(bad.sum())} spread={diag['cloud_spread_xy']:.2f} | map={self._map.size} | {1000 * (time.perf_counter() - t0):.0f} ms "
             f"(latency from scan {1000 * (time.perf_counter() - ctx['wall']):.0f} ms)")
 
     def _extend_from_prior(self, ctx, why):
-        """ICP could not constrain this frame: still grow the map so later frames can overlap it.
-        Only NEW cones are added (as tentative); existing landmarks are never touched by a drifting prior."""
+        """Discard uncertain map evidence while retaining only vehicle-state propagation.
+
+        A rejected/ambiguous correction must not confirm, add, or move a landmark:
+        otherwise a wrong ESEKF prior can turn tentative map content into durable truth.
+        """
         self._map_tick += 1
-        stats = self._map.integrate(transform(ctx["obs"], ctx["prior"]), self._map_tick, update_existing=False)
+        stats = {"matched": 0, "added": 0, "quarantined": 0}
         self._map.prune(self._map_tick)
         self._counters["map_from_prior"] = self._counters.get("map_from_prior", 0) + 1
         self.get_logger().debug(f"[map] frame {ctx['frame']} extended from prior ({why}): {stats}")
@@ -540,15 +769,39 @@ class SlamNode(Node):
         ctx = self._awaiting_update.pop(_stamp_key(msg.header.stamp), None)
         if ctx is None:
             return
+        if msg.header.frame_id != self._g("map_frame_id"):
+            self.get_logger().warn(f"[sync] rejected corrected pose in frame '{msg.header.frame_id}'")
+            self._extend_from_prior(ctx, "wrong correction frame")
+            return
         pose = np.array([msg.pose.pose.position.x, msg.pose.pose.position.y, _yaw(msg.pose.pose.orientation)])
         if ctx.get("figure") is not None:
             self._figs.set_posterior(ctx["frame"], pose)   # figure is now placed by the corrected pose
         self._map_tick += 1
         # Only the RAW cone observations (kind 0) are integrated. Constellation route points (kind 1)
         # live in the FigureStore and are never passed to the landmark map, so they cannot be born as cones.
-        stats = self._map.integrate(transform(ctx["obs"], pose), self._map_tick)
+        P = np.asarray(msg.pose.covariance, float).reshape(6, 6)[np.ix_([0, 1, 5], [0, 1, 5])]
+        stats = self._map.integrate(transform(ctx["obs"], pose), self._map_tick,
+                                    vehicle_pose=pose, pose_cov=P, colours=ctx["colours"], localisation_confident=True)
         pruned = self._map.prune(self._map_tick)
-        self.get_logger().debug(f"[map] frame {ctx['frame']}: {stats} pruned={pruned} size={self._map.size}")
+        self.get_logger().debug(f"[map] frame {ctx['frame']} ({ctx.get('matching_mode', 'confirmed')}): "
+                                f"{stats} pruned={pruned} size={self._map.size}")
+
+    # ------------------------------------------- ESEKF verdict on every measurement
+    def _update_status_cb(self, msg: String):
+        try:
+            d = json.loads(msg.data)
+            key = (int(d["sec"]), int(d["nanosec"]))
+        except (ValueError, KeyError, TypeError):
+            return
+        accepted = bool(d.get("accepted"))
+        soft = d.get("reason") == "soft_accepted"
+        self._mgr.note_correction_outcome(accepted, soft=soft)
+        if accepted:
+            return                                     # the map update happens in _update_result_cb
+        ctx = self._awaiting_update.pop(key, None)
+        if ctx is not None:                            # rejected: stop waiting, still grow the map from the prior
+            self._counters["esekf_rejected"] = self._counters.get("esekf_rejected", 0) + 1
+            self._extend_from_prior(ctx, f"esekf {d.get('reason')}")
 
     # ---------------------------------------------------------------- outputs
     def _publish_measurement(self, stamp, z, R):
@@ -563,8 +816,8 @@ class SlamNode(Node):
     def _publish_proxy(self, stamp, z, R):
         o = Odometry()
         o.header.stamp = stamp
-        o.header.frame_id = "map"
-        o.child_frame_id = "base_link"
+        o.header.frame_id = self._g("map_frame_id")
+        o.child_frame_id = self._g("body_frame_id")
         o.pose.pose.position.x, o.pose.pose.position.y = float(z[0]), float(z[1])
         o.pose.pose.orientation.z, o.pose.pose.orientation.w = math.sin(0.5 * z[2]), math.cos(0.5 * z[2])
         o.pose.covariance = cov3_to_ros6(R)

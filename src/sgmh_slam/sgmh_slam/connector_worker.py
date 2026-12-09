@@ -23,6 +23,7 @@ from sgmh_slam.slam_core import (
 MAX_HYPOTHESES = 5
 MAX_ROUTES_PER_HYPOTHESIS = 16
 MAX_PATH_SERIALIZED_POINTS = 24
+MAX_FRAME_LAG = 3
 VIEW_X_MIN = 0.2
 VIEW_X_MAX = 15.0
 VIEW_Y_MIN = -8.0
@@ -410,6 +411,7 @@ def save_signatures(signatures):
 def build_constellations(data, learned_edges):
     """Main-graph routes + one constellation per hypothesis for one sampled frame."""
     frame = int(data["frame"][0])
+    stamp_ns = int(data["stamp_ns"][0])
     visible_array = data["visible_cones"]
     particles = data.get("hypotheses")
     if particles is None:
@@ -466,6 +468,7 @@ def build_constellations(data, learned_edges):
     hypothesis_done = _now()
     return {
         "frame": frame,
+        "stamp_ns": stamp_ns,
         "visible_array": visible_array,
         "particles": particles,
         "graph_pose": graph_pose,
@@ -481,6 +484,7 @@ def build_constellations(data, learned_edges):
 def write_frame_outputs(out):
     """Per-frame snapshot (kept) + routes.json / routed_samples.npz (overwritten, used by the visualizer)."""
     frame = out["frame"]
+    stamp_ns = out["stamp_ns"]
     particles = out["particles"]
     graph_pose = out["graph_pose"]
     routed_hypotheses = (
@@ -495,6 +499,9 @@ def write_frame_outputs(out):
             frame,
             {
                 "frame": frame,
+                "stamp_ns": stamp_ns,
+                "source_frame": "base_link",
+                "map_frame": "map",
                 "graph_pose": [float(graph_pose[0]), float(graph_pose[1]), float(graph_pose[2])],
                 "cones": np.asarray(out["visible_array"], dtype=float).reshape(-1, 3).tolist(),
                 "routes": out["output_routes"],
@@ -504,6 +511,9 @@ def write_frame_outputs(out):
     atomic_write_npz(
         ROUTED_SAMPLES_PATH,
         frame=np.array([frame]),
+        stamp_ns=np.array([stamp_ns], dtype=np.int64),
+        source_frame=np.array(["base_link"]),
+        map_frame=np.array(["map"]),
         all_samples=out["shared_samples"],
         visible_cones=out["visible_array"],
         hypotheses=routed_hypotheses,
@@ -511,7 +521,8 @@ def write_frame_outputs(out):
     atomic_write_text(
         ROUTES_PATH,
         json.dumps(
-            {"frame": frame, "routes": out["output_routes"], "hypotheses": out["hypothesis_outputs"]},
+            {"frame": frame, "stamp_ns": stamp_ns, "source_frame": "base_link", "map_frame": "map",
+             "routes": out["output_routes"], "hypotheses": out["hypothesis_outputs"]},
             separators=(",", ":"),
         ),
     )
@@ -537,10 +548,22 @@ def main(args=None):
             continue
         load_done = _now()
 
-        frame = int(data["frame"][0])
+        try:
+            frame = int(data["frame"][0])
+            stamp_ns = int(data["stamp_ns"][0])
+            if str(data["source_frame"][0]) != "base_link" or str(data["map_frame"][0]) != "map":
+                raise ValueError("invalid coordinate-frame metadata")
+            if len(data.get("hypotheses", [])) != MAX_HYPOTHESES:
+                raise ValueError("incomplete persistent hypothesis set")
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            print(f"connector_worker: rejected invalid sample snapshot: {exc}", flush=True)
+            time.sleep(0.02)
+            continue
         if frame == last_frame:
             time.sleep(0.02)
             continue
+        if last_frame >= 0 and frame - last_frame > MAX_FRAME_LAG:
+            print(f"connector_worker: dropping stale frames through {frame - 1}", flush=True)
 
         out = build_constellations(data, learned_edges)
         output_routes, candidate_edges = out["output_routes"], out["candidate_edges"]

@@ -1,77 +1,77 @@
-"""
-slam_launch.py
-───────────────
-Place this file at:
-  ros2_ws/src/your_package/launch/slam_launch.py
-
-The only thing you need to change is YOUR_PACKAGE_NAME on line 30.
-Everything else works as-is.
-"""
-
-from pathlib import Path
 from launch import LaunchDescription
 from launch.actions import ExecuteProcess
 from launch_ros.actions import Node
 
-# ─────────────────────────────────────────────────────────────────────────────
-# CHANGE THIS to your actual ROS2 package name
-YOUR_PACKAGE_NAME = "recorder"
-# ─────────────────────────────────────────────────────────────────────────────
+PACKAGE_NAME = "sgmh_slam"
+ESEKF_PACKAGE_NAME = "sgmh_slam" # Change this if your esekf node lives in a different package
 
-# This finds the folder where slam_core.py, sampler_worker.py etc. live.
-# Since they're inside your_package/your_package/, this resolves correctly
-# regardless of where the workspace is on disk.
-PKG_DIR = Path(__file__).resolve().parent.parent / YOUR_PACKAGE_NAME
-
+def package_process(executable: str) -> ExecuteProcess:
+    # We keep this for visualizer and slam_tracker if they don't use rclpy/Node
+    return ExecuteProcess(
+        cmd=["ros2", "run", PACKAGE_NAME, executable],
+        output="screen",
+        name=executable,
+    )
 
 def generate_launch_description():
-
-    # ── 1. SLAM ROS2 node ─────────────────────────────────────────────────────
-    # This is the particle filter. It subscribes to /ground_truth/odom and
-    # /perception/cones, and publishes /slam/pose.
-    slam_node = Node(
-        package=YOUR_PACKAGE_NAME,
-        executable="slam_node",   # ← matches entry_points in setup.py
-        name="slam_node",
+    hypothesis_node = Node(
+        package=PACKAGE_NAME,
+        executable="hypothesis_node",
+        name="hypothesis_node",
         output="screen",
         parameters=[{
-            "n_particles":       100,
-            "prune_radius":      1.5,
-            "obs_sigma":         0.35,
-            "linear_noise":      0.04,
-            "angular_noise":     0.018,
+            "obs_sigma": 0.35,
+            "linear_noise": 0.04,
+            "angular_noise": 0.018,
+            "recovery_radius": 2.5,
+            "recovery_heading": 0.8,
             "publish_particles": True,
+            "odom_topic": "/ground_truth/odom",
+            "cones_topic": "/perception/cones",
+            "cones_frame_id": "velodyne",
+            "body_frame_id": "base_link",
+            # Set these to the measured static velodyne->base_link extrinsic if non-zero.
+            "sensor_to_body_x": 0.0,
+            "sensor_to_body_y": 0.0,
+            "sensor_to_body_yaw": 0.0,
+            "max_pending_frames": 15
         }],
-)
+    )
 
-    # ── 2. sampler_worker subprocess ──────────────────────────────────────────
-    # Reads slam_state.json (best pose), generates cone field samples,
-    # writes samples.npz for connector_worker.
-    sampler_worker = ExecuteProcess(
-        cmd=["python3", str(PKG_DIR / "sampler_worker.py")],
+    esekf_node = Node(
+        package=ESEKF_PACKAGE_NAME,
+        executable="esekf_node",
+        name="esekf_node",
         output="screen",
+        parameters=[{
+            "linear_noise": 0.02,
+            "angular_noise": 0.01,
+            "obs_sigma": 0.0003,
+            "odom_topic": "/ground_truth/odom",
+        }],
+    )
+
+    # Launch the worker as a proper Node now that it uses rclpy
+    sampler_worker_node = Node(
+        package=PACKAGE_NAME,
+        executable="sampler_worker",
         name="sampler_worker",
-    )
-
-    # ── 3. connector_worker subprocess ────────────────────────────────────────
-    # Reads samples.npz, builds cone-to-cone routes,
-    # writes routes.json for the visualiser.
-    connector_worker = ExecuteProcess(
-        cmd=["python3", str(PKG_DIR / "connector_worker.py")],
         output="screen",
-        name="connector_worker",
     )
 
-    landmark_mapper = Node(
-        package=YOUR_PACKAGE_NAME,
-        executable="landmark_mapper",
-        name="landmark_mapper",
+    # (If you also put rclpy in connector_worker, make it a Node too)
+    connector_worker_node = Node(
+        package=PACKAGE_NAME,
+        executable="connector_worker",
+        name="connector_worker",
         output="screen",
     )
 
     return LaunchDescription([
-        slam_node,
-        sampler_worker,
-        connector_worker,
-        landmark_mapper,
+        hypothesis_node,
+        esekf_node,
+        sampler_worker_node,
+        connector_worker_node,
+        package_process("visualizer"),   # Kept as execute process assuming no rclpy
+        package_process("slam_tracker")  # Kept as execute process assuming no rclpy
     ])
