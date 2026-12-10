@@ -39,3 +39,12 @@ def test_prior_only_frames_never_confirm_or_move():
     m.integrate(np.array([[100.0, 0.0]]), 2, vehicle_pose=np.zeros(3), update_existing=False, confirm=False)
     assert m.size == len(cones) + 1                # new evidence still enters as tentative
     assert m.count[-1] == 1
+
+
+def test_slow_approach_still_confirms():
+    """0.3 m between frames (3 m/s at 10 Hz): the baseline must accumulate from the last COUNTED view."""
+    m = LandmarkMap(confirm_count=2, min_baseline=0.75)
+    cones = _straight_cones()
+    for k in range(6):
+        m.integrate(cones, k, vehicle_pose=np.array([0.3 * k, 0.0, 0.0]))
+    assert len(m.confirmed()[1]) == len(cones)

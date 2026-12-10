@@ -60,6 +60,7 @@ DEFAULTS: dict[str, Any] = {
     # map
     "landmark_merge_radius": 0.45, "landmark_confirm_count": 2,
     "extend_tentative_from_prior": False,
+    "freeze_map": False,                # localisation only (known / completed map, e.g. trackdrive lap 2+): never edit it
     "max_awaiting": 12,
 }
 
@@ -251,6 +252,8 @@ class SgmhLocaliser:
         """The ESEKF accepted the correction: integrate the frame's cones at the corrected pose."""
         self.counters["accepted"] += 1
         self.mgr.note_correction_outcome(True, soft=soft)
+        if self.p["freeze_map"]:
+            return {"matched": 0, "added": 0, "quarantined": 0}
         self.map_tick += 1
         pose = np.asarray(pose, float).reshape(3)
         stats = self.map.integrate(transform(ctx["obs"], pose), self.map_tick, vehicle_pose=pose, pose_cov=P3,
@@ -266,6 +269,8 @@ class SgmhLocaliser:
 
     def extend_from_prior(self, ctx: dict) -> None:
         """Uncertain frames never confirm or move landmarks. Optionally they add TENTATIVE ones at the prior."""
+        if self.p["freeze_map"]:
+            return
         self.map_tick += 1
         if self.p["extend_tentative_from_prior"] and len(ctx.get("obs", ())):
             self.map.integrate(transform(ctx["obs"], ctx["prior"]), self.map_tick, update_existing=False,
