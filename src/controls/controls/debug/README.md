@@ -20,7 +20,7 @@ python3 gt_vs_slam.py         # run while sim + stack are up (controller optiona
 ---
 
 ### `diag_listen.py`
-**What:** Subscribes to `/slam/odom_raw` and `/path_points` with the same QoS the controller uses
+**What:** Subscribes to `/slam/odom` and `/path_points` with the same QoS the controller uses
 (BEST_EFFORT, spinning node) and reports whether they actually arrive + their values.  
 **When to use:** When the controller claims "no path" but you think PP is publishing; bypasses the
 `ros2 topic echo` discovery quirk by living inside a real ROS node.  

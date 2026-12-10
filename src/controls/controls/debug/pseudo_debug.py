@@ -9,7 +9,7 @@ Draws, in one matplotlib window (redraws at 10 Hz):
   orange dashed line   PSEUDO centreline feeds  (/debug/pseudo_path)
   thin fading lines    the 10 cheapest MPPI rollouts, cheapest = bright green
                        thick                    (/debug/rollouts, MarkerArray)
-  black triangle       car pose                 (/slam/odom_raw)
+  black triangle       car pose                 (/slam/odom)
 
 Layers auto-clear 3 s after their topic goes silent, so a stale orange line
 from a previous run can never masquerade as a live feed (restart NOT needed
@@ -63,7 +63,7 @@ class PseudoDebug(Node):
 
         self.create_subscription(ConeArrayWithCovariance, "/slam/map_cones",
                                  self.cb_cones, qos)
-        self.create_subscription(Odometry, "/slam/odom_raw", self.cb_odom, qos)
+        self.create_subscription(Odometry, "/slam/odom", self.cb_odom, qos)
         self.create_subscription(PathMsg, "/debug/buffer_path", self.cb_buffer, qos)
         self.create_subscription(PathMsg, "/debug/pseudo_path", self.cb_pseudo, qos)
         self.create_subscription(PathMsg, "/path_points", self.cb_pp, qos)

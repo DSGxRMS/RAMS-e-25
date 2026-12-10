@@ -39,7 +39,7 @@ class Chk(Node):
         self.pathN = 0
         self.create_subscription(Odometry, "/ground_truth/odom", self.cb_gt, qos)
         self.create_subscription(Odometry, "/slam/odom", self.cb_slam, qos)
-        self.create_subscription(Odometry, "/slam/odom_raw", self.cb_raw, qos)
+        self.create_subscription(Odometry, "/ground_truth/odom", self.cb_raw, qos)
         self.create_subscription(Path, "/path_points", self.cb_path, qos)
         self.create_timer(0.5, self.report)
 

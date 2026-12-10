@@ -28,20 +28,20 @@ def generate_launch_description():
             parameters=common,
         ),
 
-        # 2) SLAM
+        # 2) SLAM (SGMH): fast ESEKF -> /slam/odom, slow hypothesis loop -> corrections + /slam/map_cones
         Node(
-            package="slam",
-            executable="pred_node",
-            name="pred",
+            package="sgmh_slam",
+            executable="esekf_node",
+            name="esekf_node",
             output="screen",
             parameters=common,
         ),
         Node(
-            package="slam",
-            executable="slam_node",
-            name="slam",
+            package="sgmh_slam",
+            executable="hypothesis_node",
+            name="hypothesis_node",
             output="screen",
-            parameters=common + [{"gt_passthrough": True}],  # P17: on GT, bypass the PF
+            parameters=common,
         ),
 
         # 3) Path planning
@@ -50,7 +50,7 @@ def generate_launch_description():
             executable="pp_node_skidpad",
             name="pp",
             output="screen",
-            parameters=common + [{"topics.odom_in": "/slam/odom_raw"}],
+            parameters=common + [{"topics.odom_in": "/slam/odom"}],
         ),
 
         # # 4) Controls

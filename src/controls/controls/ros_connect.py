@@ -15,14 +15,11 @@ from threading import Lock
 
 
 class ROSInterface(Node):
-    # POSITION/YAW source: /slam/odom_raw, NOT /slam/odom.
-    # /slam/odom is published ONLY inside the SLAM cone callback (slam_node.py:534),
-    # so it FREEZES whenever cones aren't being processed (e.g. car between cone
-    # frames or past the visible cones) -> stale position -> CTE explodes -> the
-    # controller drives the real car off the track. /slam/odom_raw is the
-    # prediction_node GT relay (out.pose = ground_truth pose, full rate, always
-    # live and — per the branch design — 100% accurate).
-    def __init__(self, odom_topic="/slam/odom_raw", cmd_topic="/cmd", path_topic="/path_points",
+    # POSITION/YAW source: /slam/odom from SGMH-SLAM's fast ESEKF. It is published at the IMU/wheel rate (100 Hz)
+    # whether or not cones are being processed, so it never freezes between cone frames. (The old PF SLAM published
+    # /slam/odom only inside its cone callback, which is why this used to read the /slam/odom_raw GT relay; that relay
+    # was part of the removed slam package.)
+    def __init__(self, odom_topic="/slam/odom", cmd_topic="/cmd", path_topic="/path_points",
                  gt_odom_topic="/ground_truth/odom", cones_topic="/slam/map_cones",
                  ordered_reference=False, wheel_feedback=False, clearance_feedback=False):
         super().__init__('ros_interface')
@@ -41,7 +38,7 @@ class ROSInterface(Node):
         self.FOV_HALF   = math.radians(45.0)     # half-angle (PP uses fov.angle_deg = 90)
 
         # --- P16: FRAME-SPLIT GUARD ----------------------------------------
-        # Pose comes from /slam/odom_raw (GT) but the cone map comes from
+        # Pose comes from /slam/odom (SGMH ESEKF) but the cone map comes from
         # /slam/map_cones, which lives in the PF+snap-back CORRECTED frame
         # (the same frame as /slam/odom). The two agree only while the SLAM
         # correction is ~identity. When snap-back fires big (measured 2026-08-25:
@@ -308,7 +305,7 @@ class ROSInterface(Node):
     def get_state(self, *, stamped=False, require_fresh_speed=False):
         """Returns (x, y, yaw, speed, have_odom).
 
-        Position/yaw from /slam/odom_raw; speed from /ground_truth/odom (SLAM
+        Position/yaw from /slam/odom (SGMH ESEKF); speed from /ground_truth/odom (SLAM
         twist is 0). P1: the GT speed is freshness-gated (GT_STALE_WARN_S /
         GT_STALE_ZERO_S). Falls back to the SLAM twist speed when GT has never
         arrived, and forces 0.0 m/s once GT has been silent too long.
