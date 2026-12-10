@@ -40,7 +40,8 @@ from std_msgs.msg import String
 from sgmh_slam.constellation_store import FigureStore, figure_from_payload
 from sgmh_slam.esekf_core import cov3_to_ros6, ros6_to_cov3
 from sgmh_slam.hypothesis_manager import HypothesisManager, RecoveryConfig
-from sgmh_slam.hypothesis_scoring import (CandidateConstellation, IcpScoringBackend,
+from sgmh_slam.hypothesis_scoring import (ColourNNScoringBackend, GnnScoringBackend, predict_candidates,
+                                          CandidateConstellation, IcpScoringBackend,
                                           ReferenceConstellation, ScoringRequest)
 from sgmh_slam.scan_matching import (  # wrap_angle: array-safe
     LandmarkMap, consistent_hypothesis_cluster, evaluate_pose, evaluate_pose_figure, fuse_hypotheses, gated_icp, gated_icp_figure, transform, wrap_angle,
@@ -169,6 +170,15 @@ class SlamNode(Node):
         # False reproduces the original behaviour (nothing inserted), which deadlocks at ~4.5 m cone
         # spacing (audit R4).
         p("extend_tentative_from_prior", False)
+        # ---- D1: hypothesis scoring without registration -------------------------------------------------
+        p("registration", "icp")            # "icp" (original) | "none": rank hypotheses at their fixed pose
+        p("scoring_backend", "colour_nn")   # registration=none: "colour_nn" | "gnn"
+        p("gnn_checkpoint", "")             # fsmatch checkpoint (loaded weights_only=True with a config allowlist)
+        p("gnn_src", "")                    # path to the fsmatch package's src/ if it is not installed
+        p("scoring_sigma", 0.12)            # [m] observation noise; widened by the hypothesis spread at run time
+        p("scoring_q_min", 0.3)             # absolute quality to accept a candidate
+        p("scoring_min_matches", 4)         # 4 starves the map front on ~4.5 m cone spacing; 2 cannot detect "lost" (N5/N6)
+        p("noicp_r_scale", 1.0)             # R = r_scale * (kernel cov + within-mode spread) + floors (N7)
         p("update_status_topic", "/esekf/update_status")
         # ---- adaptive hypothesis recovery (see hypothesis_manager.RecoveryConfig) -------------------------
         p("rec_poor_quality", 0.35)         # absolute fit quality 0..1 below which a frame counts as poor
@@ -482,6 +492,9 @@ class SlamNode(Node):
         if not self._mgr.claim_frame(ctx["frame"]):      # a perception frame is evidence exactly once
             self._counters["duplicate_evaluations"] = self._counters.get("duplicate_evaluations", 0) + 1
             return
+        if self._g("registration") == "none":
+            self._process_frame_scored(ctx)
+            return
         t0 = time.perf_counter()
         frame, obs = ctx["frame"], ctx["obs"]
         ids, base_pts = self._map.confirmed()
@@ -757,6 +770,95 @@ class SlamNode(Node):
             f"{0 if r_pts is None else len(r_pts)}/{getattr(good[best], 'route_matches', 0)} | innov=({innov[0]:+.2f},{innov[1]:+.2f},{math.degrees(innov[2]):+.1f}°) "
             f"maha={maha:.1f} | {ev.mode}(L{ev.level}) q={ev.quality:.2f} ev={ev.evidence_factor:.2f} | neff={neff:.1f} repl={int(bad.sum())} spread={diag['cloud_spread_xy']:.2f} | map={self._map.size} | {1000 * (time.perf_counter() - t0):.0f} ms "
             f"(latency from scan {1000 * (time.perf_counter() - ctx['wall']):.0f} ms)")
+
+    # ------------------------------------------------ D1: rank hypotheses at their fixed pose (no ICP)
+    def _scoring(self):
+        if getattr(self, "_scorer_obj", None) is None:
+            kw = dict(sigma=float(self._g("scoring_sigma")), outlier_cost=float(self._g("outlier_cost")),
+                      q_min=float(self._g("scoring_q_min")), min_matches=int(self._g("scoring_min_matches")))
+            if self._g("scoring_backend") == "gnn":
+                import sys as _sys
+                if self._g("gnn_src"):
+                    _sys.path.insert(0, str(self._g("gnn_src")))
+                import torch
+                import fsmatch.config as _fc
+                from fsmatch.inference.ranker import HypothesisRanker
+                torch.serialization.add_safe_globals(
+                    [getattr(_fc, n) for n in dir(_fc) if n.endswith("Config") and isinstance(getattr(_fc, n), type)])
+                payload = torch.load(str(self._g("gnn_checkpoint")), map_location="cpu", weights_only=True)
+                self._scorer_obj = GnnScoringBackend(HypothesisRanker.load(payload), **kw)
+            else:
+                self._scorer_obj = ColourNNScoringBackend(**kw)
+        return self._scorer_obj
+
+    def _process_frame_scored(self, ctx):
+        frame, obs = ctx["frame"], ctx["obs"]
+        prior, P3 = ctx["prior"], ctx["P"]
+        poses = np.array([[h.x, h.y, h.theta] for h in ctx["seeds"]], dtype=float)
+        fxy, fth = self._mgr._sigmas(P3)
+        min_m = int(self._g("scoring_min_matches"))
+        backend = self._scoring()
+
+        def run(mxy, mcl):
+            cands = predict_candidates(mxy, mcl, poses, ctx["t"], frame)
+            req = ScoringRequest(ReferenceConstellation(obs, ctx["t"], frame, ctx["colours"]), cands,
+                                 frame_info={"kernel_xy": fxy, "kernel_theta": fth, "backend_inputs": "map_prediction",
+                                             "candidate_coordinate_frame": "candidate_body"})
+            return backend.score(req)
+
+        ids, map_xy = self._map.confirmed()
+        map_cls = self._map.colour[ids]
+        ctx["matching_mode"] = "confirmed"
+        res, support = None, 0
+        if len(map_xy) >= min_m:
+            res = run(map_xy, map_cls)
+            support = max(sc.quality.matches for sc in res.scores)
+        if support < min_m:                       # same fallback rule as the ICP path (_process_frame)
+            t_ids, t_xy = self._map.tentative()
+            if len(t_xy) and len(map_xy) + len(t_xy) >= min_m:
+                res = run(np.vstack([map_xy, t_xy]) if len(map_xy) else t_xy,
+                          np.concatenate([map_cls, self._map.colour[t_ids]]))
+                ctx["matching_mode"] = "provisional"
+            elif res is None:
+                self._mgr.note_correction_outcome(False)
+                self._counters["icp_failed"] += 1
+                self._extend_from_prior(ctx, "no map support")
+                return
+        by_id = {sc.hypothesis_id: sc for sc in res.scores}
+        cost = np.array([by_id[i].backend_data["cost"] for i in range(len(poses))], dtype=float)
+        ok = np.array([by_id[i].quality.accepted for i in range(len(poses))], dtype=bool)
+        kcov = np.tile(np.diag([fxy ** 2, fxy ** 2, fth ** 2])[None], (len(poses), 1, 1))
+        ev = self._mgr.evaluate(prior=prior, P3=P3, seed_poses=poses, refined=poses, ok=ok, seed_cost=cost,
+                                refined_cost=cost, n_obs=len(obs), covs=kcov, matched_ids=[set() for _ in poses],
+                                allow_low_quality=ctx["matching_mode"] == "provisional")
+        self._counters["icp_runs"] += 1
+        if not ev.use_any:
+            self._mgr.note_correction_outcome(False)
+            self._counters["icp_failed"] += 1
+            self._extend_from_prior(ctx, "no usable hypothesis")
+            return
+        est = ev.fuse_refined
+        cluster, modes = consistent_hypothesis_cluster(
+            est, ev.fuse_w, ev.fuse_cov, xy_gate=float(self._g("consensus_cluster_xy")),
+            yaw_gate=float(self._g("consensus_cluster_yaw")), ambiguity_ratio=float(self._g("consensus_ambiguity_ratio")))
+        if modes["ambiguous"] or len(cluster) == 0:
+            self._mgr.note_correction_outcome(False)
+            return
+        z, R, spread = fuse_hypotheses(est[cluster], ev.fuse_w[cluster], ev.fuse_cov[cluster])
+        if math.sqrt(max(spread[0, 0], spread[1, 1])) > float(self._g("ambiguity_reject_xy")):
+            self._mgr.note_correction_outcome(False)
+            self._extend_from_prior(ctx, "ambiguous")
+            return
+        R = float(self._g("noicp_r_scale")) * R + np.diag([float(self._g("meas_floor_xy")) ** 2] * 2
+                                                          + [float(self._g("meas_floor_theta")) ** 2])
+        if ctx["matching_mode"] == "provisional":
+            R *= float(self._g("provisional_meas_cov_scale"))
+        self._awaiting_update[_stamp_key(ctx["stamp"])] = ctx
+        self._publish_measurement(ctx["stamp"], z, R)
+        self._counters["measurements"] += 1
+        while len(self._awaiting_update) > 12:
+            self._extend_from_prior(self._awaiting_update.pop(next(iter(self._awaiting_update))), "update not confirmed")
+            self._mgr.note_correction_outcome(False)
 
     def _extend_from_prior(self, ctx, why):
         """Discard uncertain map evidence while retaining only vehicle-state propagation.
