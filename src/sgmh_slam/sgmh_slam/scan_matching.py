@@ -305,9 +305,14 @@ class LandmarkMap:
         self.inconsistent = np.concatenate([self.inconsistent, np.zeros(len(points), dtype=int)])
 
     def integrate(self, world_points, frame: int, update_existing: bool = True, vehicle_pose=None,
-                  pose_cov=None, colours=None, localisation_confident: bool = True, allow_new: bool = True) -> dict:
+                  pose_cov=None, colours=None, localisation_confident: bool = True, allow_new: bool = True,
+                  confirm: bool = True) -> dict:
         pts = np.asarray(world_points, dtype=float).reshape(-1, 2)
         stats = {"matched": 0, "added": 0, "quarantined": 0}
+        if vehicle_pose is None and self.min_baseline > 0:
+            # Without the viewpoint, the independent-baseline test compares a landmark's last view with
+            # itself and can never pass: no tentative landmark would ever be confirmed (audit S1).
+            raise ValueError("LandmarkMap.integrate needs vehicle_pose when min_baseline > 0")
         if not localisation_confident:
             return stats
         if len(pts) == 0:
@@ -331,7 +336,7 @@ class LandmarkMap:
                 continue
             view = self.last_view[lm] if vehicle_pose is None else np.asarray(vehicle_pose[:2], float)
             independent = np.linalg.norm(view - self.last_view[lm]) >= self.min_baseline
-            if independent or self._confirmed_mask()[lm]:
+            if confirm and (independent or self._confirmed_mask()[lm]):
                 self.count[lm] += 1
             stats["matched"] += 1
             if not update_existing:      # prior-only frames: confirm, but never move landmarks

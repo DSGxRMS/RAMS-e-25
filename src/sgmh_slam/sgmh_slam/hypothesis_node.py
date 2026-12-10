@@ -164,6 +164,11 @@ class SlamNode(Node):
         p("landmark_merge_radius", 0.45)
         p("landmark_confirm_count", 2)
         p("seed", 0)
+        # Failed/rejected frames: insert observations as TENTATIVE landmarks at the prior (never confirmed,
+        # never moving existing landmarks) so the provisional ICP pass can bootstrap the mapping front.
+        # False reproduces the original behaviour (nothing inserted), which deadlocks at ~4.5 m cone
+        # spacing (audit R4).
+        p("extend_tentative_from_prior", False)
         p("update_status_topic", "/esekf/update_status")
         # ---- adaptive hypothesis recovery (see hypothesis_manager.RecoveryConfig) -------------------------
         p("rec_poor_quality", 0.35)         # absolute fit quality 0..1 below which a frame counts as poor
@@ -185,7 +190,8 @@ class SlamNode(Node):
         g = lambda n: self.get_parameter(n).value
         self._g = g
         self._n = int(g("n_hypotheses"))
-        self._rng = np.random.default_rng(int(g("seed")) or None)
+        seed = int(g("seed"))                              # < 0 => unseeded; 0 used to mean unseeded (audit S9)
+        self._rng = np.random.default_rng(None if seed < 0 else seed)
         self._map = LandmarkMap(merge_radius=g("landmark_merge_radius"), confirm_count=int(g("landmark_confirm_count")))
         self._figs = FigureStore(max_frames=max(int(g("figure_history_frames")) * 3, 12), dedupe=float(g("figure_dedupe")))
 
@@ -760,6 +766,11 @@ class SlamNode(Node):
         """
         self._map_tick += 1
         stats = {"matched": 0, "added": 0, "quarantined": 0}
+        if self._g("extend_tentative_from_prior") and ctx.get("obs") is not None and len(ctx["obs"]):
+            stats = self._map.integrate(transform(ctx["obs"], ctx["prior"]), self._map_tick,
+                                        update_existing=False, vehicle_pose=ctx["prior"], pose_cov=ctx.get("P"),
+                                        colours=ctx.get("colours"), localisation_confident=True,
+                                        allow_new=True, confirm=False)
         self._map.prune(self._map_tick)
         self._counters["map_from_prior"] = self._counters.get("map_from_prior", 0) + 1
         self.get_logger().debug(f"[map] frame {ctx['frame']} extended from prior ({why}): {stats}")

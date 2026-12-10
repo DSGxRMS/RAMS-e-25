@@ -2,7 +2,7 @@ import math
 import sys
 import numpy as np
 
-sys.path.insert(0, "/home/claude")
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.abspath(__file__))))
 from sgmh_slam.esekf_core import Esekf, EsekfConfig, NoisyOdometrySim, propagate_nominal, error_jacobians, wrap_angle
 from sgmh_slam.scan_matching import gated_icp, fuse_hypotheses, LandmarkMap, transform, rot
 from scipy.spatial import cKDTree
@@ -163,7 +163,7 @@ def run_closed_loop(use_icp=True, outlier_every=0, seed=5, verbose=True, dbg=Non
                         dbg.append((t, np.linalg.norm(z[:2]-gt[:2]), np.linalg.norm(prior[:2]-gt[:2]), z[:2]-gt[:2], max(r.matches for r in good), len(good)))
                     pending.append((t + delay, t, z, R, obs, frame))
                     if not oracle_map and map_pose != 'post':
-                        cmap.integrate(transform(obs, gt if map_pose == 'gt' else z), frame)
+                        cmap.integrate(transform(obs, gt if map_pose == 'gt' else z), frame, vehicle_pose=(gt if map_pose == 'gt' else z))
                         cmap.prune(frame)
         while pending and pending[0][0] <= t:
             _, tk, z, R, obs_k, fr_k = pending.pop(0)
@@ -171,7 +171,7 @@ def run_closed_loop(use_icp=True, outlier_every=0, seed=5, verbose=True, dbg=Non
             if not info["accepted"]:
                 rejected += 1
             elif map_pose == 'post' and not oracle_map:
-                cmap.integrate(transform(obs_k, info["pose_post"]), fr_k)
+                cmap.integrate(transform(obs_k, info["pose_post"]), fr_k, vehicle_pose=info["pose_post"])
                 cmap.prune(fr_k)
 
         if k % 10 == 0:
