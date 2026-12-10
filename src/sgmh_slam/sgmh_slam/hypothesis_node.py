@@ -179,6 +179,8 @@ class SlamNode(Node):
         p("scoring_q_min", 0.3)             # absolute quality to accept a candidate
         p("scoring_min_matches", 4)         # 4 starves the map front on ~4.5 m cone spacing; 2 cannot detect "lost" (N5/N6)
         p("noicp_r_scale", 1.0)             # R = r_scale * (kernel cov + within-mode spread) + floors (N7)
+        p("ranking_margin_gain", 0.0)       # R *= 1 + gain * max(0, (ref - margin)/ref): near-ties weigh less
+        p("ranking_margin_ref", 0.1)        # margin = (cost_2nd - cost_best) / (n_obs * outlier_cost)
         p("update_status_topic", "/esekf/update_status")
         # ---- adaptive hypothesis recovery (see hypothesis_manager.RecoveryConfig) -------------------------
         p("rec_poor_quality", 0.35)         # absolute fit quality 0..1 below which a frame counts as poor
@@ -853,6 +855,12 @@ class SlamNode(Node):
                                                           + [float(self._g("meas_floor_theta")) ** 2])
         if ctx["matching_mode"] == "provisional":
             R *= float(self._g("provisional_meas_cov_scale"))
+        gain = float(self._g("ranking_margin_gain"))
+        if gain > 0 and len(cost) > 1:
+            c = np.sort(cost)
+            margin = (c[1] - c[0]) / (max(len(obs), 1) * float(self._g("outlier_cost")))
+            ref = float(self._g("ranking_margin_ref"))
+            R *= 1.0 + gain * max(0.0, (ref - margin) / ref)
         self._awaiting_update[_stamp_key(ctx["stamp"])] = ctx
         self._publish_measurement(ctx["stamp"], z, R)
         self._counters["measurements"] += 1
