@@ -140,7 +140,11 @@ class ColourNNScoringBackend:
     spacing off (frame_info['kernel_xy'] from HypothesisManager._sigmas), so the noise scale includes it (N0)."""
     name = "colour_nn"
 
-    def __init__(self, sigma=0.12, outlier_cost=4.0, q_min=0.3, min_matches=4, ambiguity_margin=0.05):
+    def __init__(self, sigma=0.12, outlier_cost=4.0, q_min=0.3, min_matches=4, ambiguity_margin=0.05, pred_recall_min=None):
+        # pred_recall_min: None/negative = original gate (q >= q_min and >= min_matches). A value in [0, 1] = accept when there
+        # are >= 2 matches and at least this fraction of the PREDICTED map cones is observed: this does not starve a sparse
+        # map front, and it still detects a lost vehicle.
+        self.pred_recall_min = None if pred_recall_min is None or pred_recall_min < 0 else float(pred_recall_min)
         self.sigma, self.oc = float(sigma), float(outlier_cost)
         self.q_min, self.min_matches = float(q_min), int(min_matches)
         self._ambiguity_margin = float(ambiguity_margin)
@@ -158,23 +162,30 @@ class ColourNNScoringBackend:
             pxy = np.asarray(cand.predicted_points, float).reshape(-1, 2)
             pcl = np.asarray(cand.predicted_colours, np.int64)
             if len(pxy) == 0 or len(obs) == 0:
-                out.append((len(obs) * self.oc, 0))
+                out.append((len(obs) * self.oc, 0, 0.0))
                 continue
+            dp, _ = cKDTree(obs).query(pxy)
+            recall = float(np.mean(dp <= 3.0 * sig))
             d = np.full(len(obs), np.inf)
             for g in np.unique(cls):
                 om = cls == g
                 pm = np.ones(len(pxy), bool) if g < 0 else ((pcl == g) | (pcl < 0))
                 if pm.any():
                     d[om], _ = cKDTree(pxy[pm]).query(obs[om])
-            out.append((float(np.minimum(d ** 2 / sig ** 2, self.oc).sum()), int((d <= 3.0 * sig).sum())))
+            out.append((float(np.minimum(d ** 2 / sig ** 2, self.oc).sum()), int((d <= 3.0 * sig).sum()), recall))
         return out, len(obs)
 
     def _result(self, request, costs, n_obs, similarities=None, accepted=None):
         scores = []
         for k, cand in enumerate(request.candidates):
-            cost, matches = costs[k]
+            cost, matches, recall = costs[k]
             q = 1.0 - cost / (max(n_obs, 1) * self.oc)
-            acc = bool(q >= self.q_min and matches >= self.min_matches) if accepted is None else bool(accepted[k])
+            if accepted is not None:
+                acc = bool(accepted[k])
+            elif self.pred_recall_min is None:
+                acc = bool(q >= self.q_min and matches >= self.min_matches)
+            else:
+                acc = bool(matches >= 2 and recall >= self.pred_recall_min)
             sim = float(np.clip(q, 0.0, 1.0)) if similarities is None else float(similarities[k])
             rank_cost = float(cost) if similarities is None else float(max(n_obs, 1) * self.oc * (1.0 - sim))
             quality = MatchingQuality(acc, int(matches), float(q), math.nan, 0, True)
@@ -225,5 +236,8 @@ class GnnScoringBackend(ColourNNScoringBackend):
         span = float(np.nanmax(raw) - np.nanmin(raw)) if len(raw) else 0.0
         sims = (raw - np.nanmin(raw)) / span if span > 1e-9 else np.ones(len(raw))
         costs, n = self.costs(request)
-        accepted = [bool((1.0 - c / (max(n, 1) * self.oc)) >= self.q_min and m >= self.min_matches) for c, m in costs]
+        if self.pred_recall_min is None:
+            accepted = [bool((1.0 - c / (max(n, 1) * self.oc)) >= self.q_min and m >= self.min_matches) for c, m, _ in costs]
+        else:
+            accepted = [bool(m >= 2 and r >= self.pred_recall_min) for _, m, r in costs]
         return self._result(request, costs, n, similarities=sims, accepted=accepted)

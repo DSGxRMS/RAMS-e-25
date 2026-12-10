@@ -178,6 +178,7 @@ class SlamNode(Node):
         p("scoring_sigma", 0.12)            # [m] observation noise; widened by the hypothesis spread at run time
         p("scoring_q_min", 0.3)             # absolute quality to accept a candidate
         p("scoring_min_matches", 4)         # 4 starves the map front on ~4.5 m cone spacing; 2 cannot detect "lost" (N5/N6)
+        p("scoring_pred_recall_min", -1.0)  # >= 0: accept if >= 2 matches and this fraction of PREDICTED cones is observed
         p("noicp_r_scale", 1.0)             # R = r_scale * (kernel cov + within-mode spread) + floors (N7)
         p("ranking_margin_gain", 0.0)       # R *= 1 + gain * max(0, (ref - margin)/ref): near-ties weigh less
         p("ranking_margin_ref", 0.1)        # margin = (cost_2nd - cost_best) / (n_obs * outlier_cost)
@@ -777,7 +778,8 @@ class SlamNode(Node):
     def _scoring(self):
         if getattr(self, "_scorer_obj", None) is None:
             kw = dict(sigma=float(self._g("scoring_sigma")), outlier_cost=float(self._g("outlier_cost")),
-                      q_min=float(self._g("scoring_q_min")), min_matches=int(self._g("scoring_min_matches")))
+                      q_min=float(self._g("scoring_q_min")), min_matches=int(self._g("scoring_min_matches")),
+                      pred_recall_min=float(self._g("scoring_pred_recall_min")))
             if self._g("scoring_backend") == "gnn":
                 import sys as _sys
                 if self._g("gnn_src"):
