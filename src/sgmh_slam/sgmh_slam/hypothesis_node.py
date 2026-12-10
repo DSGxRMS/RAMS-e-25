@@ -308,7 +308,7 @@ class SlamNode(Node):
         if self._last_frame_t is not None:
             if t_msg < self._last_frame_t - 1.0:
                 self._last_frame_t = None
-            elif t_msg - self._last_frame_t < float(self._g("min_cycle_period")):
+            elif t_msg - self._last_frame_t < float(self._g("min_cycle_period")) - 1e-3:   # tolerance: stamp rounding dropped ~20% of frames (audit S12)
                 return
         try:
             names = {f.name for f in msg.fields}
