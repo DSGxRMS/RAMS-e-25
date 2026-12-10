@@ -1,0 +1,5 @@
+model:
+  name: siamese_gine
+  variant: m3_cone_only
+  cone_pool: attention
+  aux_weight: 0.0

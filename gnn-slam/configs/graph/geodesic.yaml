@@ -1,0 +1,5 @@
+graph:
+  type: geodesic
+  k: 8
+  radius_m: 8.0
+  directed: false

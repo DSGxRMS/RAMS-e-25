@@ -1,0 +1,5 @@
+model:
+  name: siamese_gine
+  variant: m6_full_enriched
+loss:
+  ranking_weight: 0.0

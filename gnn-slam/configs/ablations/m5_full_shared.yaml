@@ -1,0 +1,7 @@
+model:
+  name: siamese_gine
+  variant: m5_full_shared
+  aux_pool: mean_max
+  aux_weight: 1.0
+sampling:
+  shared_field: true

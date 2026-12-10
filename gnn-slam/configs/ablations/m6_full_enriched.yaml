@@ -1,0 +1,9 @@
+model:
+  name: siamese_gine
+  variant: m6_full_enriched
+  aux_pool: mean_max
+  aux_weight: 1.0
+  disable_edge_attrs: false
+  disable_path_attrs: false
+sampling:
+  shared_field: true

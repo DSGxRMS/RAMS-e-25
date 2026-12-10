@@ -1,0 +1,5 @@
+model:
+  name: siamese_gine
+  variant: a_no_aux
+  aux_pool: mean
+  aux_weight: 0.0

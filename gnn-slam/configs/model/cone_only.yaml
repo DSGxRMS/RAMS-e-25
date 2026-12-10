@@ -1,0 +1,7 @@
+model:
+  name: siamese_gine
+  variant: cone_only
+  hidden_dim: 128
+  embedding_dim: 128
+  num_layers: 4
+  dropout: 0.1

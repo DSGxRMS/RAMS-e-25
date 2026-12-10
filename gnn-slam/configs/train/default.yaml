@@ -1,0 +1,21 @@
+train:
+  epochs: 100
+  batch_size: 32
+  learning_rate: 0.001
+  lr: 0.001
+  weight_decay: 0.0001
+  seed: 42
+  early_stopping_patience: 101
+  
+  noise_weight: 1.0
+  ranking_weight: 1.0
+  collapse_weight: 0.0
+  collapse_enabled: false
+  pose_tolerance: 0.0
+  ranking_margin: 0.2
+  tolerance_reference: null
+  ranking_mode: pairwise
+  ranking_temperature: 1.0
+  variance_weight: 1.0
+  covariance_weight: 1.0
+  collapse_gamma: 1.0

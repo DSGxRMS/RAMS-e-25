@@ -1,0 +1,4 @@
+model:
+  name: siamese_gine
+  variant: a_flat_pool
+  pool: flat_mean_max

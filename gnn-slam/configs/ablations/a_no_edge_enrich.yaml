@@ -1,0 +1,4 @@
+model:
+  name: siamese_gine
+  variant: a_no_edge_enrich
+  disable_edge_attrs: true
