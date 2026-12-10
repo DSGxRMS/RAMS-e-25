@@ -1,7 +1,7 @@
 from setuptools import setup
 import os
 from glob import glob
-package_name = 'slam'
+package_name = 'sgmh_slam'
 
 setup(
     name=package_name,
@@ -11,22 +11,20 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        (os.path.join('share', package_name, 'launch'),
-         glob('launch/*.launch.py')),
+        (os.path.join("share", package_name, "launch"), glob("launch/*.py")),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
-    maintainer='armaanm',
-    maintainer_email='armaanmahajanbg@gmail.com',
-    description='TODO: Package description',
+    maintainer='daksh_gupta',
+    maintainer_email='daksh_gupta@todo.todo',
+    description='SGMH-SLAM: async ESEKF + registration-free multi-hypothesis localisation and mapping',
     license='TODO: License declaration',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'pred_node = slam.prediction_node:main',
-            'slam_node = slam.slam_node:main',
-            'slam_debug = slam.debug.slam_debug:main',
-            'pred_debug = slam.debug.prediction_debug:main',
+            'hypothesis_node = sgmh_slam.hypothesis_node:main',
+            'esekf_node = sgmh_slam.esekf_node:main',
         ],
     },
 )
+
