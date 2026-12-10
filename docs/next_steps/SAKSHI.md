@@ -1,8 +1,12 @@
 # Next steps for Sakshi: a hypothesis ranker that earns its place in the loop
 
-**Your job in one line:** train a ranker that, given what the car sees and the map cones predicted from each of 5
-candidate poses, picks the candidate nearest the true pose **better than a 10-line colour nearest-neighbour scorer**,
-and says "I don't know" when it cannot tell.
+**Your job in one line:** show whether the **stochastic constellation representation** lets a GNN pick the
+candidate pose nearest the truth **better than a 10-line colour nearest-neighbour scorer**, and say "I don't know"
+when it cannot tell.
+
+You own representation and learning: reference + hypotheses, shared sampling, enriched constellations, GNN training,
+ranking and confidence. You do not need Daksh's online-map work: train and test on known-map data. Daksh keeps using
+colour-NN until your ranker beats it.
 
 ## Where the GNN sits
 
@@ -85,6 +89,72 @@ flowchart TD
 4. **Measure against the baseline, every time.** Report every number next to colour-NN on the same frames.
 5. **Then the loop.** `scoring_backend: gnn` in `sgmh_core.DEFAULTS` (or `scorer=gnn` in `tools/fsds/run_fsds.py`).
 
+## Mandatory: the constellation method is what is being tested
+
+The research question is whether **the constellation construction** helps, not whether some GNN can rank poses.
+A generic point-cloud GNN that ranks well does not answer it. Keep every part of the method in the model, inside
+the `ScoringRequest` contract (observation vs map-predicted cones per candidate):
+
+| Component | What must be in the implementation |
+| --- | --- |
+| Shared stochastic sampling | One sampling distribution shared by the reference and all candidates of a frame |
+| Cone-centric density | Higher sampling density around cones |
+| Auxiliary nodes | Intermediate sampled nodes between cones |
+| Zigzag connections | Edges routed through intermediate nodes |
+| Enriched statistics | Node, edge and path statistics |
+| Vehicle reference node | A node at the car origin, with heading-sensitive (vehicle-relative directional) features |
+
+**Validate the representation before long retraining.** Build constellations for a few in-loop frames, plot them,
+and check they behave as intended: the true candidate's constellation should match the reference better than a
+shifted one, before any learning. Cone-only statistics are not a substitute for this check (the earlier
+representation check never built a constellation).
+
+## Mandatory: ablations, all executed
+
+Every row is a trained and scored model on the same held-out frames, not a plan:
+
+| Experiment | What it establishes |
+| --- | --- |
+| Colour-NN | Conventional baseline |
+| Cone-only GNN | Whether learning helps at all |
+| Cone + vehicle node | Whether vehicle anchoring helps |
+| Shared-sampling constellation GNN | Whether stochastic construction helps |
+| Enriched constellation GNN | Whether edge and path statistics help |
+| Independently sampled constellation GNN | Whether sharing one distribution helps |
+
+If the full model wins, the table must show which component earns the credit. If it does not, that is a result too:
+report it.
+
+## Mandatory: supervision, no manual labels
+
+Run both and compare; do not assume either is better:
+
+1. **Self-supervised:** targets from known programmatic geometric perturbations of a frame.
+2. **Automatically labelled in-loop:** realistic candidates from `make_inloop_bench.py`, labelled with their simulator
+   pose error. (This is supervised learning on simulator labels, not unsupervised.)
+
+## Mandatory: rejection that cannot inflate accuracy
+
+A model that rejects 80% of hard frames and is right on the rest is not useful. Report:
+
+- a **risk-coverage curve**: top-1, regret and catastrophic-pick rate as the share of accepted frames falls from 100%;
+- at the **operating threshold you choose**: acceptance rate, false-acceptance rate (accepted but > 0.5 m off),
+  false-rejection rate, and catastrophic picks.
+
+Rejection AUC > 0.95 alone is not enough.
+
+## Mandatory: end-to-end latency
+
+The budget covers the whole scoring backend for one frame: sampling, constellation construction, feature extraction,
+tensor preparation, forward pass, ranking and rejection. Report p50, p95 and p99 on CPU. The earlier feature
+preparation alone took about 87.5 ms, so a fast forward pass is not the measure.
+
+## Mandatory: statistics
+
+- At least 3 training seeds; held-out tracks (seeds 0–1 and a family not used in training).
+- Paired comparison with colour-NN on the same frames, with confidence intervals.
+- Yaw error of the picked candidate alongside translational regret.
+
 ## Pass / fail targets (held-out in-loop set, known map)
 
 Two in-loop sets exist. The GNN numbers above are on the earlier 671-frame set, where colour-NN scores 69.6% /
@@ -95,9 +165,14 @@ for colour-NN; the GNN has not been scored on it yet. **The bar is always colour
 | --- | --- | --- | --- |
 | Top-1 | 69.6% | 89.4% | above colour-NN on the same set |
 | Regret p95 | 0.158 m | 0.024 m | at or below colour-NN on the same set |
-| Rejection AUC | 0.95–0.98 (synthetic) | | > 0.95 |
+| Yaw error of the pick, p95 | not yet reported | | at or below colour-NN on the same set |
+| Rejection AUC | 0.95–0.98 (synthetic) | | > 0.95, plus a risk-coverage curve |
+| At your operating threshold | | | false acceptance < 2%, catastrophic picks < 1%, coverage stated |
 | Periodic straights | flags a near-tie in 67–92% | | flags near-ties at least as often, catastrophic picks < 5% |
-| Latency, 5 candidates, CPU | not measured | | < 20 ms |
+| Latency, full scoring backend, CPU | not measured | | p95 < 50 ms end to end; forward pass < 20 ms |
+
+All six ablations must be in the PR. A pass needs the confidence interval against colour-NN to exclude zero, over 3
+seeds.
 
 On the **online** set every scorer is at chance against the true pose (15–20%): once the map has drifted, the
 candidate that best fits the map is not the one nearest the truth. Do not chase that number; it is a map problem
@@ -113,5 +188,6 @@ FSMATCH_ROOT=<path>/fs-constellation-match SGMH_GNN_CHECKPOINT=<path>/model.pt \
 python tools/gnn_bench/positive_control.py                    # sanity: your loader on your own test split
 ```
 
-Everything runs on CPU. Numbers in a PR need: the command, the data file, the seed, and the colour-NN number on the
-same frames.
+Everything runs on CPU. Numbers in a PR need: the command, the config, the data file, the seeds, the raw metrics,
+the colour-NN number on the same frames, and the frames where the model fails (with plots). Do not relax a target to
+make a test pass.
