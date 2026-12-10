@@ -37,8 +37,8 @@ Three things feed this loop, and they are yours:
 
 1. **No loop closure.** Once the map is shifted, it stays shifted for the whole run.
 2. **R is a scaled heuristic, not derived.** `R = r_scale × (kernel covariance + within-mode spread) + floors`, inflated
-   on near-ties by `ranking_margin_gain`. With perfect ranking it is still 3.6× over-confident (NEES 10.8 without
-   scaling). The same cones then update both the pose and the map, so their information is counted twice.
+   on near-ties by `ranking_margin_gain`. With perfect ranking it is still over-confident (NEES 10.8 known map, 12–15 online,
+   without scaling). The same cones then update both the pose and the map, so their information is counted twice.
 3. **Never run on real sensor data.** All inputs so far are simulated; FSDS's IMU is near-perfect.
 
 ## The correct direction
@@ -69,7 +69,7 @@ flowchart TD
 | Test | Today | Target |
 | --- | --- | --- |
 | Headless online, colour-NN, 4 tracks (gentle/technical × 2 seeds) | 1.3–8.6 m | median < 1.0 m, worst < 2.0 m |
-| Headless online, oracle ranking, NEES with `r_scale = 1` | ~10.8 | 2–5 |
+| Oracle ranking, NEES with `r_scale = 1` | 10.8 known map, 12–15 online | 2–5 |
 | FSDS online, `noise=1`, 2 laps, mean / max | 9.55 m / — | < 1.0 m / < 2.0 m |
 | FSDS known map | 0.20 m | no worse |
 | Filter alone, held-out | 0.034–0.038 m, NEES 2.9–3.3 | no worse |

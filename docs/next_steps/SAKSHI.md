@@ -87,15 +87,17 @@ flowchart TD
 
 ## Pass / fail targets (held-out in-loop set, known map)
 
-Re-recorded with the shipped code (`tools/gnn_bench/data_inloop/rect_inloopknown.json`, 648 frames):
+Two in-loop sets exist. The GNN numbers above are on the earlier 671-frame set, where colour-NN scores 69.6% /
+0.158 m (re-checked). The set re-recorded with the shipped code (`make_inloop_bench.py`, 648 frames) is easier
+for colour-NN; the GNN has not been scored on it yet. **The bar is always colour-NN on the same frames:**
 
-| Metric | colour-NN today | Your target |
-| --- | --- | --- |
-| Top-1 | 89.4% | > 89.4% |
-| Regret p95 | 0.024 m | ≤ 0.024 m |
-| Rejection AUC | 0.95–0.98 (synthetic) | > 0.95 |
-| Periodic straights | flags a near-tie in 67–92% | flags near-ties at least as often, catastrophic picks < 5% |
-| Latency, 5 candidates, CPU | < 1 ms | < 20 ms |
+| Metric | colour-NN, earlier set | colour-NN, re-recorded set | Your target |
+| --- | --- | --- | --- |
+| Top-1 | 69.6% | 89.4% | above colour-NN on the same set |
+| Regret p95 | 0.158 m | 0.024 m | at or below colour-NN on the same set |
+| Rejection AUC | 0.95–0.98 (synthetic) | | > 0.95 |
+| Periodic straights | flags a near-tie in 67–92% | | flags near-ties at least as often, catastrophic picks < 5% |
+| Latency, 5 candidates, CPU | not measured | | < 20 ms |
 
 On the **online** set every scorer is at chance against the true pose (15–20%): once the map has drifted, the
 candidate that best fits the map is not the one nearest the truth. Do not chase that number; it is a map problem
