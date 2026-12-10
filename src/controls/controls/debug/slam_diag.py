@@ -8,13 +8,13 @@ every 0.1 s with the latest known values. Zero effect on the car.
 Columns:
   wall_t            wall-clock seconds (same clock as mppi_trace.csv 'time')
   gt_x/y/yaw        /ground_truth/odom        (the simulator's truth)
-  raw_x/y/yaw       /slam/odom_raw           (pred_node relay = GT today)
+  raw_x/y/yaw       /ground_truth/odom       (simulator ground truth)
   slam_x/y/yaw      /slam/odom               (SLAM's estimated pose)
   split_gt_slam_m   |GT pose - SLAM pose|    (the P16 drift metric)
   split_raw_slam_m  |odom_raw - SLAM pose|   (~0 with P17 passthrough)
   map_blue/yellow/orange/big   cone counts in /slam/map_cones
   fused_cones       cone count in /perception/cones_fused (raw GT, body frame)
-  fov_blue/yellow   map cones inside the PP/controls wedge, using odom_raw
+  fov_blue/yellow   map cones inside the PP/controls wedge, using ground truth
                     pose -- replicates what controls actually 'sees'
   gt/raw/slam/cones_age_s   seconds since each topic's last message
                     (large = that voice went silent)
@@ -65,7 +65,7 @@ class SlamDiag(Node):
         self.t_gt = self.t_raw = self.t_slam = self.t_cones = None
 
         self.create_subscription(Odometry, "/ground_truth/odom", self.cb_gt, qos)
-        self.create_subscription(Odometry, "/slam/odom_raw", self.cb_raw, qos)
+        self.create_subscription(Odometry, "/ground_truth/odom", self.cb_raw, qos)
         self.create_subscription(Odometry, "/slam/odom", self.cb_slam, qos)
         self.create_subscription(ConeArrayWithCovariance, "/slam/map_cones", self.cb_map, qos)
         self.create_subscription(PointCloud2, "/perception/cones_fused", self.cb_fused, qos)

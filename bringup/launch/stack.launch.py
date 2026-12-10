@@ -41,7 +41,7 @@ def generate_launch_description():
             executable="hypothesis_node",
             name="hypothesis_node",
             output="screen",
-            parameters=common + [{"gt_passthrough": True}],  # P17: on GT, bypass the PF
+            parameters=common,
         ),
 
         # 3) Path planning
@@ -50,7 +50,7 @@ def generate_launch_description():
             executable="pp_node_skidpad",
             name="pp",
             output="screen",
-            parameters=common + [{"topics.odom_in": "/slam/odom_raw"}],
+            parameters=common + [{"topics.odom_in": "/slam/odom"}],
         ),
 
         # # 4) Controls

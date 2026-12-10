@@ -29,19 +29,21 @@ def generate_launch_description():
         ),
 
         # 2) SLAM
+        # SGMH-SLAM: fast ESEKF (IMU + wheels -> /slam/odom, 100 Hz, always live) and the slow hypothesis loop
+        # (cones -> pose corrections, map -> /slam/map_cones). Replaces slam/pred_node + slam/slam_node.
         Node(
-            package="slam",
-            executable="pred_node",
-            name="pred",
+            package="sgmh_slam",
+            executable="esekf_node",
+            name="esekf_node",
             output="screen",
             parameters=common,
         ),
         Node(
-            package="slam",
-            executable="slam_node",
-            name="slam",
+            package="sgmh_slam",
+            executable="hypothesis_node",
+            name="hypothesis_node",
             output="screen",
-            parameters=common + [{"gt_passthrough": True}],  # P17: on GT, bypass the PF
+            parameters=common,
         ),
 
         # 3) Path planning: skidpad template planner (run only on the skidpad map)
@@ -51,7 +53,7 @@ def generate_launch_description():
             name="pp_skidpad_tels",
             output="screen",
             parameters=common + [{
-                "topics.odom_in": "/slam/odom_raw",
+                "topics.odom_in": "/slam/odom",
                 "skidpad.line": "inner",            # "inner": circles at inner cones + clearance; "centre": track middle (R 9.125)
                 "skidpad.inner_clearance_m": 1.0,   # inner cone centre -> car centre [m]; R = 7.625 + this
                 "skidpad.drift_comp": True,         # move the circle inward by the car's measured outward drift
