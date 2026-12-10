@@ -45,7 +45,11 @@ def _pct(values):
     if not values:return {"n":0}
     a=np.asarray(values,float)*1e3;return {"n":int(a.size),"median_ms":float(np.median(a)),"p95_ms":float(np.percentile(a,95)),"p99_ms":float(np.percentile(a,99)),"max_ms":float(a.max())}
 class AsyncEsekf:
-    def __init__(self,config:Optional[EsekfConfig]=None,max_pending:int=8,handover_max_steps:int=4,handover_max_iters:int=25,future_tolerance:float=.05,prune_slack:float=.5):
+    def __init__(self,config:Optional[EsekfConfig]=None,max_pending:int=8,handover_max_steps:int=4,handover_max_iters:int=25,future_tolerance:float=.05,prune_slack:float=.5,forced_policy:str="replay_under_lock"):
+        # forced_policy: what to do when catch-up cannot converge. "replay_under_lock" (original) re-integrates the whole
+        # backlog while predict() is blocked; "shift" applies the correction's state/covariance delta at the catch-up time to
+        # the newer nodes (array adds only, first-order in the backlog length; audit S5 / Concern C).
+        self.forced_policy=str(forced_policy)
         self.cfg=config or EsekfConfig();self.max_pending=int(max_pending);self.handover_max_steps=int(handover_max_steps);self.handover_max_iters=int(handover_max_iters);self.future_tolerance=float(future_tolerance);self.prune_slack=float(prune_slack)
         self._lock=threading.Lock();self._hist=[];self._times=[];self._log=[];self._epoch=0;self._seq=0;self._latest=None;self._consecutive_rejects=0
         self._cv=threading.Condition();self._q=deque();self._busy=False;self._stop=False;self._thread=None;self.on_result=None
@@ -133,7 +137,12 @@ class AsyncEsekf:
                 if self._epoch!=epoch:res.reason="stale_epoch";res.compute_s=lock0-t0;return self._finish(res,m,"stale_epoch")
                 j=bisect.bisect_right(self._times,full[-1].t+EPS);delta=self._hist[j:];forced=len(delta)>self.handover_max_steps
                 if not forced or iters>=self.handover_max_iters:
-                    if delta:full.extend(_replay(self.cfg,full[-1],delta,[])[1:]);full_times=[n.t for n in full]
+                    if delta and forced and self.forced_policy=="shift" and j>0 and abs(self._hist[j-1].t-full[-1].t)<1e-6:
+                        ref=self._hist[j-1];dx=full[-1].x-ref.x;dx[2]=wrap_angle(dx[2]);dP=full[-1].P-ref.P
+                        for nd in delta:
+                            xs=nd.x+dx;xs[2]=wrap_angle(xs[2]);Ps=nd.P+dP;Ps=.5*(Ps+Ps.T);_freeze(xs,Ps);full.append(Node(nd.t,xs,Ps,nd.v,nd.w))
+                        full_times=[n.t for n in full];self.stats["shift_handover"]=self.stats.get("shift_handover",0)+1
+                    elif delta:full.extend(_replay(self.cfg,full[-1],delta,[])[1:]);full_times=[n.t for n in full]
                     self._hist,self._times=full,full_times;k=bisect.bisect_right([e.t for e in self._log],tm);self._log.insert(k,_Logged(tm,m.z,Reff));self._epoch+=1;self._seq+=1;last=full[-1];self._latest=Snapshot(last.t,last.x,last.P,last.v,last.w,self._epoch,self._seq);lock1=time.perf_counter();break
             full.extend(_replay(self.cfg,full[-1],delta,[])[1:]);full_times=[n.t for n in full];iters+=1
         res.accepted=True;res.reason="soft_accepted" if soft else "accepted";res.dx=dx.tolist();res.pose_post=xpost[:3].tolist();res.cov_post=Ppost[:3,:3].tolist();res.catchup_iters=iters;res.handover_steps=len(delta);res.forced_handover=forced and iters>=self.handover_max_iters;res.handover_lock_s=lock1-lock0;res.compute_s=lock0-t0;self._lat["handover_lock"].append(res.handover_lock_s)
