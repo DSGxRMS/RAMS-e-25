@@ -157,12 +157,14 @@ class LandmarkMap:
             independent = np.linalg.norm(view - self.last_view[lm]) >= self.min_baseline
             if confirm and (independent or self._confirmed_mask()[lm]):
                 self.count[lm] += 1
+                # the baseline is measured from the last viewpoint that COUNTED. Updating it on every match made the
+                # 0.75 m test compare consecutive frames, so a slow car (0.3 m/frame) never confirmed anything.
+                self.last_view[lm] = view
             stats["matched"] += 1
             if not update_existing:      # prior-only frames: confirm, but never move landmarks
                 continue
             gain = max(1.0 / self.count[lm], self.min_gain)
             self.pos[lm] += gain * (pts[j] - self.pos[lm])
-            self.last_view[lm] = view
             obs_cov = np.eye(2) * self.merge_radius ** 2
             if pose_cov is not None: obs_cov += np.asarray(pose_cov, float)[:2, :2]
             self.cov[lm] = (1.0 - gain) * self.cov[lm] + gain * obs_cov

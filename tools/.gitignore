@@ -1,0 +1,5 @@
+fsds/runs/
+gnn_bench/data/
+gnn_bench/data_inloop/
+gnn_bench/results/
+__pycache__/
