@@ -1,0 +1,5 @@
+model:
+  name: siamese_gine
+  variant: m4_cone_vehicle
+  cone_pool: attention
+  aux_weight: 0.0

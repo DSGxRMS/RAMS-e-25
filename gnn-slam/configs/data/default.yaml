@@ -1,0 +1,34 @@
+track:
+  num_tracks: 100
+  points_per_track: 100
+  track_length: 100
+  seed: 42
+
+perception:
+  pose_noise:
+    enabled: false
+    translation_std_m: 0.0
+    rotation_std_rad: 0.0
+  sensor_noise:
+    enabled: true
+    range_std_m: 0.05
+    bearing_std_rad: 0.01
+    dropout_prob: 0.02
+    false_positive_prob: 0.01
+    fov_rad: 6.283185307179586
+    max_range_m: 20.0
+    measurement_noise_enabled: true
+    dropout_enabled: true
+    false_detections_enabled: true
+    class_flip_enabled: true
+
+hypothesis:
+  num_hypotheses: 5
+  near_zero_probability: 0.3
+  magnitude_bins:
+    - [0.05, 0.25]
+    - [0.25, 0.75]
+    - [0.75, 1.5]
+    - [1.5, 3.0]
+    - [3.0, 5.0]
+  combinations: [translation_only, yaw_only, combined]

@@ -1,0 +1,5 @@
+sampling:
+  method: poisson_shared_field
+  num_samples: 64
+  shared_field: true
+  seed: 42

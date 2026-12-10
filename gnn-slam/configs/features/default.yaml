@@ -1,0 +1,18 @@
+features:
+  node_features:
+    - xy
+    - range
+    - bearing_sin_cos
+    - node_type
+    - cone_colour
+    - local_density
+    - degree
+    - neighbourhood_stats
+    - covariance
+  edge_features:
+    - relative_xy
+    - euclidean_distance
+    - edge_orientation
+    - density_variation
+    - relative_bearing
+  normalize: true

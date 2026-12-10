@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fsmatch"
+version = "0.1.0"
+description = "GNN-based constellation matching for Formula Student pose hypotheses"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "scipy",
+  "pyyaml",
+  "matplotlib",
+  "pandas",
+  "scikit-learn",
+]
+
+[project.optional-dependencies]
+train = ["torch", "torch-geometric"]
+test = ["pytest", "pytest-cov"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.setuptools.packages.find]
+where = ["src"]

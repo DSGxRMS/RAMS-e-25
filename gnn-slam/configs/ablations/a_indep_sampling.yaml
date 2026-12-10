@@ -1,0 +1,7 @@
+model:
+  name: siamese_gine
+  variant: a_indep_sampling
+  aux_pool: mean_max
+  aux_weight: 1.0
+sampling:
+  shared_field: false

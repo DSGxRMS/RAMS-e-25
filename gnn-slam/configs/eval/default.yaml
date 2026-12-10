@@ -1,0 +1,6 @@
+gate:
+  identical_max_distance: 0.05
+  min_monotonicity: 0.70
+  min_separability_ratio: 1.50
+  max_seed_variance: 0.05
+  min_aux_gain: 0.00
