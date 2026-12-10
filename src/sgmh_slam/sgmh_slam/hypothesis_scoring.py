@@ -1,8 +1,8 @@
-"""Backend-neutral scoring contract for persistent pose hypotheses.
+"""Backend-neutral scoring contract for persistent pose hypotheses (no registration; decision D1).
 
-The contract intentionally reports *similarity evidence*, not probabilities.  The
-current adapter calls ICP; a learned backend can replace it without importing or
-changing ESEKF, map, consensus, or hypothesis-management code.
+The contract intentionally reports *similarity evidence*, not probabilities. Candidates carry the map
+landmarks predicted from their pose; backends (colour-NN now, GNN later) compare them with the observation
+at the fixed candidate pose. Swapping the backend does not touch ESEKF, map, consensus or manager code.
 """
 from __future__ import annotations
 
@@ -71,40 +71,6 @@ class HypothesisScoringBackend(Protocol):
     def score(self, request: ScoringRequest) -> ScoringResult: ...
 
 
-class IcpScoringBackend:
-    """Adapter for existing ICP / figure-ICP matching.
-
-    ``matcher`` receives the complete request and exactly one candidate and returns
-    ``(icp_result, seed_cost)``.  Keeping target construction in the caller lets
-    the current constellation-route option remain unchanged while presenting a
-    stable scoring API to later GNN work.
-    """
-    name = "icp"
-
-    def __init__(self, matcher: Callable[[ScoringRequest, CandidateConstellation], tuple[Any, float]],
-                 min_fitness: float, max_rmse: float, ambiguity_margin: float = 0.05):
-        self._matcher = matcher
-        self.min_fitness = float(min_fitness)
-        self.max_rmse = float(max_rmse)
-        self._ambiguity_margin = float(ambiguity_margin)
-
-    def score(self, request: ScoringRequest) -> ScoringResult:
-        scores: list[HypothesisScore] = []
-        for candidate in request.candidates:
-            result, seed_cost = self._matcher(request, candidate)
-            accepted = bool(result.ok and result.fitness >= self.min_fitness and result.rmse <= self.max_rmse)
-            # Cost is converted only to a bounded relative similarity for ranking/UI.
-            # It is explicitly not a posterior probability or a filter likelihood.
-            similarity = 0.0 if not accepted or not math.isfinite(result.cost) else 1.0 / (1.0 + max(0.0, float(result.cost)))
-            quality = MatchingQuality(accepted, int(result.matches), float(result.fitness), float(result.rmse),
-                                      int(result.iterations), bool(result.converged))
-            scores.append(HypothesisScore(candidate.hypothesis_id, similarity, quality,
-                                          backend_data={"icp": result, "seed_cost": float(seed_cost)}))
-        ranked = [s.hypothesis_id for s in sorted(scores, key=lambda s: s.similarity, reverse=True)]
-        finite = sorted((s.similarity for s in scores if s.quality.accepted), reverse=True)
-        margin = finite[0] - finite[1] if len(finite) > 1 else math.inf
-        return ScoringResult(scores, ranked, len(finite) > 1 and margin < self._ambiguity_margin,
-                             float(margin), self.name)
 
 
 # =====================================================================================================

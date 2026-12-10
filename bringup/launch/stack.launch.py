@@ -28,18 +28,18 @@ def generate_launch_description():
             parameters=common,
         ),
 
-        # # 2) SLAM
-        # Node(
-        #     package="slam",
-        #     executable="pred_node",
-        #     name="pred",
-        #     output="screen",
-        #     parameters=common,
-        # ),
+        # 2) SLAM (SGMH): fast ESEKF -> /slam/odom, slow hypothesis loop -> corrections + /slam/map_cones
         Node(
-            package="slam",
-            executable="slam_node",
-            name="slam",
+            package="sgmh_slam",
+            executable="esekf_node",
+            name="esekf_node",
+            output="screen",
+            parameters=common,
+        ),
+        Node(
+            package="sgmh_slam",
+            executable="hypothesis_node",
+            name="hypothesis_node",
             output="screen",
             parameters=common,
         ),

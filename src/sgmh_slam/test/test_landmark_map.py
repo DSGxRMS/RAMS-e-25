@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from sgmh_slam.scan_matching import LandmarkMap
+from sgmh_slam.mapping import LandmarkMap
 
 
 def _straight_cones():

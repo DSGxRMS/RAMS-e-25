@@ -17,17 +17,13 @@ setup(
     zip_safe=True,
     maintainer='daksh_gupta',
     maintainer_email='daksh_gupta@todo.todo',
-    description='TODO: Package description',
+    description='SGMH-SLAM: async ESEKF + registration-free multi-hypothesis localisation and mapping',
     license='TODO: License declaration',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'hypothesis_node = sgmh_slam.hypothesis_node:main',
-            'sampler_worker = sgmh_slam.sampler_worker:main',
-            'connector_worker = sgmh_slam.connector_worker:main',
-            'visualizer = sgmh_slam.visualizer:main',
             'esekf_node = sgmh_slam.esekf_node:main',
-            'slam_tracker = sgmh_slam.slam_tracker:main'
         ],
     },
 )
